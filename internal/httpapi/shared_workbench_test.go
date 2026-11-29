@@ -49,7 +49,11 @@ func checkSharedWorkbench(t *testing.T, width int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	timeout := 90 * time.Second
+	if width == 1280 && os.Getenv("V3_QA_DIR") != "" && os.Getenv("MESSAGING_BROWSER_EVIDENCE") != "" {
+		timeout = 150 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, "node", "../../scripts/test-shared-workbench.mjs")
 	command.Stdin = bytes.NewReader(input)

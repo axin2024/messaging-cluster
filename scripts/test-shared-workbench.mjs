@@ -79,12 +79,16 @@ async function grant(page, linkID, user) {
 
 async function memberPage(origin, tenant, username, deviceKey) {
   const page = await workbench(origin);
+  await chooseChannel(page, tenant, username, deviceKey);
+  return page;
+}
+
+async function chooseChannel(page, tenant, username, deviceKey) {
   await fields(page, "#member-login", { tenant, username, device_key: deviceKey, password: fixture.password });
   await keyboard(page, page.locator("#member-login button"), "Enter");
   await keyboard(page, page.locator("#member-links button"), "Enter");
   await keyboard(page, page.locator("#member-channels").getByRole("button", { name: "到货规格 · 共享", exact: true }), "Enter");
   await page.locator("#timeline li").first().waitFor();
-  return page;
 }
 
 async function sendText(page, path, text) {
@@ -154,6 +158,16 @@ try {
   const { seq } = await sent.json();
   await buyer.locator("#timeline").getByText(message, { exact: true }).waitFor();
   await capture(buyer, "shared-attachment-sent");
+  if (width === 1280 && process.env.V3_QA_DIR && process.env.MESSAGING_BROWSER_EVIDENCE) {
+    const {checkWorkbench} = require(join(process.env.V3_QA_DIR, "workbench-qa.cjs"));
+    await checkWorkbench(chromium, browser, {
+      project: "messaging-cluster", target: `${fixture.host_origin}/demo/project.html`,
+      output: join(process.env.MESSAGING_BROWSER_EVIDENCE, "workbench"), executablePath: process.env.MESSAGING_BROWSER_BIN,
+      content: "#channel-title", control: "#channel-details-open", coldSelector: "#timeline:has([data-seq])",
+      prepare: page => chooseChannel(page, fixture.host_tenant, "buyer", "buyer-visual"),
+      milestones: ["navigation", "member authentication", "shared channel selected", "authorized timeline visible"],
+    });
+  }
   const preview = await interact(host, "GET", `/v1/admin/partner-links/${linkID}/export-preview`, 200,
     () => host.locator("#preview-export").click());
   assert.deepEqual(await preview.json(), { snapshot_project_seq: 1, item_count: 1 });
