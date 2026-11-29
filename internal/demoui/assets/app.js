@@ -4,6 +4,7 @@ const byID = (id) => document.getElementById(id);
 const login = byID("login-form");
 const composer = byID("composer");
 const connection = byID("connection");
+const markRead = byID("mark-read");
 let current;
 
 function element(tag, value, className) {
@@ -133,10 +134,14 @@ async function update(session) {
   if (current !== session || session.selected !== selected) return;
   byID("room-name").textContent = title(room, session.profile.user_id);
   const gapLabel = gaps.length ? ` · 历史已过期 ${gaps.map((gap) => `${gap.from}–${gap.to}`).join("、")}` : "";
-  byID("room-state").textContent = `会话 ${selected} · 设备游标 ${sync} · 已读 ${read.read_seq} · 未读 ${read.unread}${gapLabel}`;
+  byID("room-state").textContent = `会话 ${selected}${gapLabel}`;
+  const position = seq => seq ? `至 #${seq}` : "尚无记录";
+  byID("account-read").textContent = `会话已读 ${position(read.read_seq)} · 同账号设备共享 · 未读 ${read.unread} 条`;
+  byID("device-sync").textContent = `本设备同步 ${position(sync)} · ${session.profile.device_key}`;
   byID("add-member").hidden = room.kind !== "group";
   byID("membership-tools").hidden = room.kind !== "group";
-  byID("mark-read").disabled = !high || high <= read.read_seq;
+  session.read = read.read_seq;
+  markRead.disabled = session.markingRead || high <= session.read;
   renderMessages(session, messages);
 }
 
@@ -161,6 +166,7 @@ function selectRoom(session, id) {
   if (session.selected !== id) {
     session.selected = id;
     session.high = 0;
+    session.read = 0;
     composer.reset();
     renderPending(session);
     const memberTools = byID("membership-tools");
@@ -257,7 +263,7 @@ async function connect(session) {
 bindForm(login, async (data) => {
   const credentials = Object.fromEntries(data);
   const { token, session: profile } = await json(null, "/v1/sessions", "POST", credentials);
-  const session = { token, profile, selected: 0, high: 0, activeSends: new Set() };
+  const session = { token, profile, selected: 0, high: 0, read: 0, markingRead: false, activeSends: new Set() };
   current = session;
   login.elements.password.value = "";
   byID("signin").hidden = true;
@@ -448,11 +454,20 @@ bindForm(memberBatchForm, async (data) => {
   await prepareMembershipBatch(current, current.selected, items);
 });
 
-action(byID("mark-read"), async () => {
+markRead.addEventListener("click", async () => {
   const session = current;
-  if (!session.high) return;
-  await json(session, `${base(session.selected)}/read`, "PUT", { seq: session.high });
-  await refresh(session);
+  if (!session || session.markingRead || session.high <= session.read) return;
+  markRead.disabled = session.markingRead = true;
+  feedback();
+  try {
+    await json(session, `${base(session.selected)}/read`, "PUT", { seq: session.high });
+    await refresh(session);
+  } catch (error) {
+    if (current === session) feedback(error.message);
+  } finally {
+    session.markingRead = false;
+    if (current === session) markRead.disabled = session.high <= session.read;
+  }
 });
 
 async function upload(session, file) {

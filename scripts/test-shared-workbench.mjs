@@ -60,17 +60,27 @@ async function fields(page, form, values) {
   for (const [name, value] of Object.entries(values)) await type(page, page.locator(`${form} [name=${name}]`), value);
 }
 
-async function checkDeviceScopes() {
+async function ordinaryPage(origin) {
   const page = await browser.newPage({viewport: {width, height: 840}});
   page.setDefaultTimeout(8000);
+  await page.goto(`${origin}/demo/`);
+  return page;
+}
+
+async function loginOrdinary(page, tenant, username, deviceKey) {
+  await fields(page, "#login-form", {tenant, app: "dispatch", username, device_key: deviceKey, password: fixture.password});
+  const response = await interact(page, "POST", "/v1/sessions", 201,
+    () => keyboard(page, page.locator("#login-form button[type=submit]"), "Enter"));
+  return response.json();
+}
+
+async function checkDeviceScopes() {
+  const page = await ordinaryPage(fixture.host_origin);
   try {
-    await page.goto(`${fixture.host_origin}/demo/`);
     const account = page.locator("#accounts");
     const loginButton = page.locator("#login-form button[type=submit]");
     const login = async (tenant, deviceKey, userID) => {
-      await fields(page, "#login-form", {tenant, app: "dispatch", username: "buyer", device_key: deviceKey, password: fixture.password});
-      const response = await interact(page, "POST", "/v1/sessions", 201, () => keyboard(page, loginButton, "Enter"));
-      const {session, token} = await response.json();
+      const {session, token} = await loginOrdinary(page, tenant, "buyer", deviceKey);
       const confirmed = await page.request.get(`${fixture.host_origin}/v1/me`, {headers: {Authorization: `Bearer ${token}`}});
       assert.equal(confirmed.status(), 200);
       assert.deepEqual(await confirmed.json(), session);
@@ -101,6 +111,51 @@ async function checkDeviceScopes() {
     return 2;
   } finally {
     await page.context().close();
+  }
+}
+
+async function checkReadPositions() {
+  const [desktop, phone] = await Promise.all([ordinaryPage(fixture.host_origin), ordinaryPage(fixture.peer_origin)]);
+  const conversation = `/v1/conversations/${fixture.read_group}`;
+  try {
+    const [deskSession, phoneSession] = await Promise.all([
+      loginOrdinary(desktop, fixture.host_tenant, "receiver", "reading-desktop"),
+      loginOrdinary(phone, fixture.host_tenant, "receiver", "reading-phone"),
+    ]);
+    assert.equal(deskSession.session.user_id, phoneSession.session.user_id);
+    assert.notEqual(deskSession.session.device_id, phoneSession.session.device_id);
+    for (const [page, receipt] of [[desktop, deskSession], [phone, phoneSession]]) {
+      await keyboard(page, page.locator("#rooms").getByRole("button", {name: /阅读位置样例/}), "Enter");
+      await page.getByText("会话已读 尚无记录 · 同账号设备共享 · 未读 2 条", {exact: true}).waitFor();
+      await page.getByText(`本设备同步 至 #2 · ${receipt.session.device_key}`, {exact: true}).waitFor();
+    }
+    await capture(phone, "read-phone-before-reconnect");
+    await phone.context().setOffline(true);
+    const sent = await desktop.request.post(`${fixture.host_origin}${conversation}/messages`, {
+      headers: {Authorization: `Bearer ${fixture.read_sender}`}, data: {client_id: "read-browser-third", body: "第三条样例消息"},
+    });
+    assert.equal(sent.status(), 201);
+    await desktop.locator("#reload").click();
+    await desktop.getByText("本设备同步 至 #3 · reading-desktop", {exact: true}).waitFor();
+    await desktop.getByText("会话已读 尚无记录 · 同账号设备共享 · 未读 3 条", {exact: true}).waitFor();
+    const mark = desktop.locator("#mark-read");
+    await interact(desktop, "PUT", conversation + "/read", 200, () => keyboard(desktop, mark, "Enter"));
+    await desktop.getByText("会话已读 至 #3 · 同账号设备共享 · 未读 0 条", {exact: true}).waitFor();
+    await desktop.waitForFunction(() => document.getElementById("mark-read").disabled);
+    const inbox = await desktop.request.get(`${fixture.peer_origin}/v1/inbox`, {headers: {Authorization: `Bearer ${phoneSession.token}`}});
+    assert.equal(inbox.status(), 200);
+    const offlinePhone = (await inbox.json()).items.find(row => row.conversation_id === fixture.read_group);
+    assert.deepEqual([offlinePhone.read_seq, offlinePhone.sync_seq], [3, 2]);
+    await capture(desktop, "read-desktop-after-mark");
+    await phone.context().setOffline(false);
+    await phone.locator("#reload").click();
+    await phone.getByText("本设备同步 至 #3 · reading-phone", {exact: true}).waitFor();
+    await phone.getByText("会话已读 至 #3 · 同账号设备共享 · 未读 0 条", {exact: true}).waitFor();
+    assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capture(phone, "read-phone-after-reconnect");
+    return offlinePhone;
+  } finally {
+    await Promise.all([desktop.context().close(), phone.context().close()]);
   }
 }
 
@@ -152,6 +207,7 @@ async function readAnchor(page) {
 
 try {
   const sessionScopes = await checkDeviceScopes();
+  const offlinePhone = await checkReadPositions();
   const [host, peer] = await Promise.all([
     adminPage(fixture.host_origin, fixture.host_admin),
     adminPage(fixture.peer_origin, fixture.peer_admin),
@@ -413,6 +469,7 @@ try {
     revoke_confirmed_ms: revokeConfirmed, attachment_sent_ms: attachmentSent,
     search_sent_ms: searchSent, reconnect_sent_ms: reconnectSent, device_authorizations: receipt.device_authorizations.length,
     session_scopes_verified: sessionScopes,
+    shared_read_before_phone_sync: offlinePhone.read_seq, phone_sync_before_reconnect: offlinePhone.sync_seq,
     offline_sequences: missedSeqs, anchored_sequence: Number(reading[0]), viewport_width: width, retried_sequence: originallyCommitted,
   }));
 } finally {

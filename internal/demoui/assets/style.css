@@ -52,7 +52,7 @@ main { max-width: 1170px; margin: 2.5rem auto; padding: 0 1.25rem; }
 .empty { align-self: center; padding: 2rem; text-align: center; }
 .opened { display: flex; flex-direction: column; min-width: 0; }
 .room-header { padding: 1.25rem 1.5rem; border-bottom: 1px solid var(--line); }
-.room-header p { margin-top: 0.3rem; font-size: 0.87rem; }
+.room-header p { margin-top: 0.3rem; font-size: 0.87rem; overflow-wrap: anywhere; }
 .member-form { padding: 0 1.5rem; width: min(100%, 340px); }
 .membership-tools { padding: 0.45rem 1.5rem 0.8rem; }
 .membership-tools summary { cursor: pointer; color: var(--accent); font-weight: 650; }

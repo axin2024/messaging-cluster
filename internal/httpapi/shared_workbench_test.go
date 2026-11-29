@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/axin2024/messaging-cluster/internal/demoui"
+	"github.com/axin2024/messaging-cluster/internal/store"
 )
 
 func TestSharedWorkbenchOnMySQL(t *testing.T) {
@@ -41,11 +44,23 @@ func checkSharedWorkbench(t *testing.T, width int) {
 	buyer := messageTestUser(t, f, buyerTenant, buyerAdmin, "buyer")
 	supplier := messageTestUser(t, f, supplierTenant, supplierAdmin, "supplier")
 	otherBuyer := messageTestUser(t, f, supplierTenant, supplierAdmin, "buyer")
+	receiver := messageTestUser(t, f, buyerTenant, buyerAdmin, "receiver")
+	var group store.Conversation
+	f.check(t, "POST", "/v1/conversations/group", buyer.Token, map[string]string{
+		"title": "阅读位置样例", "history_policy": "since_join",
+	}, http.StatusCreated, &group)
+	groupPath := fmt.Sprintf("/v1/conversations/%d", group.ID)
+	f.check(t, "PUT", fmt.Sprintf("%s/members/%d", groupPath, receiver.Session.UserID), buyer.Token,
+		map[string]string{"role": "member"}, http.StatusOK, nil)
+	for seq := 1; seq <= 2; seq++ {
+		f.check(t, "POST", groupPath+"/messages", buyer.Token, syncTestMessage(seq), http.StatusCreated, nil)
+	}
 	input, err := json.Marshal(map[string]any{
 		"host_origin": hostHTTP.URL, "peer_origin": peerHTTP.URL, "password": messageTestPassword,
 		"host_tenant": buyerTenant, "host_admin": buyerAdmin, "host_user": buyer.Session.UserID,
 		"peer_tenant": supplierTenant, "peer_admin": supplierAdmin, "peer_user": supplier.Session.UserID,
 		"other_buyer": otherBuyer.Session.UserID, "width": width,
+		"read_group": group.ID, "read_sender": buyer.Token,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -76,9 +91,11 @@ func checkSharedWorkbench(t *testing.T, width int) {
 		ReconnectSent      int64  `json:"reconnect_sent_ms"`
 		AuthorizationsSeen int    `json:"device_authorizations"`
 		SessionScopes      int    `json:"session_scopes_verified"`
+		SharedRead         uint64 `json:"shared_read_before_phone_sync"`
+		DeviceSync         uint64 `json:"phone_sync_before_reconnect"`
 	}
 	if err = json.Unmarshal(output, &browser); err != nil || browser.Link == 0 || browser.Channel == 0 || browser.Seq == 0 ||
-		browser.AuthorizationsSeen != 3 || browser.SessionScopes != 2 {
+		browser.AuthorizationsSeen != 3 || browser.SessionScopes != 2 || browser.SharedRead != 3 || browser.DeviceSync != 2 {
 		t.Fatalf("invalid browser evidence: %s, %v", output, err)
 	}
 	db, err := sql.Open("mysql", dsn)
