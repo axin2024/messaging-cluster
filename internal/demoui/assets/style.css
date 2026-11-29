@@ -42,7 +42,8 @@ main { max-width: 1170px; margin: 2.5rem auto; padding: 0 1.25rem; }
 .workspace aside { border-right: 1px solid var(--line); padding: 1.25rem; }
 .sidebar-title, .room-header, .composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .inline-form { display: flex; gap: 0.45rem; margin: 0.6rem 0; }
-.accounts { font-size: 0.86rem; margin: 0.45rem 0 1.05rem; font-variant-numeric: tabular-nums; }
+.accounts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.1rem 0.55rem; font-size: 0.86rem; margin: 0.45rem 0 1.05rem; font-variant-numeric: tabular-nums; }
+.accounts dd { margin: 0; overflow-wrap: anywhere; }
 .rooms { list-style: none; padding: 0; display: grid; gap: 0.45rem; }
 .rooms button { white-space: normal; width: 100%; text-align: left; display: grid; gap: 0.2rem; }
 .rooms button[aria-current="true"] { background: var(--light); border-color: #bfd2c2; }

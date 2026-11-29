@@ -263,7 +263,14 @@ bindForm(login, async (data) => {
   byID("signin").hidden = true;
   byID("workspace").hidden = false;
   byID("logout").hidden = false;
-  byID("accounts").textContent = `${profile.display_name} · 用户 ${profile.user_id} · 设备 ${profile.device_key}`;
+  const account = profile.display_name === profile.username ? profile.username : `${profile.display_name} · ${profile.username}`;
+  const identity = [
+    ["租户", `${credentials.tenant} · #${profile.tenant_id}`],
+    ["应用", `${credentials.app} · #${profile.app_id}`],
+    ["账号", `${account} · 用户 ${profile.user_id}`],
+    ["设备", `${profile.device_key} · #${profile.device_id}`],
+  ];
+  byID("accounts").replaceChildren(...identity.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
   await refresh(session);
   await connect(session);
 });
@@ -275,6 +282,7 @@ action(byID("logout"), async () => {
   byID("signin").hidden = false;
   byID("workspace").hidden = true;
   byID("logout").hidden = true;
+  byID("accounts").replaceChildren();
   byID("messages").replaceChildren();
   byID("rooms").replaceChildren();
   byID("opened").hidden = true;

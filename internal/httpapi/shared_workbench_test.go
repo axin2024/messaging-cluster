@@ -40,11 +40,12 @@ func checkSharedWorkbench(t *testing.T, width int) {
 	f := identityFixture{handler: hostGateway.Config.Handler}
 	buyer := messageTestUser(t, f, buyerTenant, buyerAdmin, "buyer")
 	supplier := messageTestUser(t, f, supplierTenant, supplierAdmin, "supplier")
+	otherBuyer := messageTestUser(t, f, supplierTenant, supplierAdmin, "buyer")
 	input, err := json.Marshal(map[string]any{
 		"host_origin": hostHTTP.URL, "peer_origin": peerHTTP.URL, "password": messageTestPassword,
 		"host_tenant": buyerTenant, "host_admin": buyerAdmin, "host_user": buyer.Session.UserID,
 		"peer_tenant": supplierTenant, "peer_admin": supplierAdmin, "peer_user": supplier.Session.UserID,
-		"width": width,
+		"other_buyer": otherBuyer.Session.UserID, "width": width,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +75,10 @@ func checkSharedWorkbench(t *testing.T, width int) {
 		SearchSent         int64  `json:"search_sent_ms"`
 		ReconnectSent      int64  `json:"reconnect_sent_ms"`
 		AuthorizationsSeen int    `json:"device_authorizations"`
+		SessionScopes      int    `json:"session_scopes_verified"`
 	}
-	if err = json.Unmarshal(output, &browser); err != nil || browser.Link == 0 || browser.Channel == 0 || browser.Seq == 0 || browser.AuthorizationsSeen != 3 {
+	if err = json.Unmarshal(output, &browser); err != nil || browser.Link == 0 || browser.Channel == 0 || browser.Seq == 0 ||
+		browser.AuthorizationsSeen != 3 || browser.SessionScopes != 2 {
 		t.Fatalf("invalid browser evidence: %s, %v", output, err)
 	}
 	db, err := sql.Open("mysql", dsn)

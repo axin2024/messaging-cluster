@@ -60,6 +60,50 @@ async function fields(page, form, values) {
   for (const [name, value] of Object.entries(values)) await type(page, page.locator(`${form} [name=${name}]`), value);
 }
 
+async function checkDeviceScopes() {
+  const page = await browser.newPage({viewport: {width, height: 840}});
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(`${fixture.host_origin}/demo/`);
+    const account = page.locator("#accounts");
+    const loginButton = page.locator("#login-form button[type=submit]");
+    const login = async (tenant, deviceKey, userID) => {
+      await fields(page, "#login-form", {tenant, app: "dispatch", username: "buyer", device_key: deviceKey, password: fixture.password});
+      const response = await interact(page, "POST", "/v1/sessions", 201, () => keyboard(page, loginButton, "Enter"));
+      const {session, token} = await response.json();
+      const confirmed = await page.request.get(`${fixture.host_origin}/v1/me`, {headers: {Authorization: `Bearer ${token}`}});
+      assert.equal(confirmed.status(), 200);
+      assert.deepEqual(await confirmed.json(), session);
+      assert.equal(session.user_id, userID);
+      assert.equal(session.device_key, deviceKey);
+      await account.waitFor();
+      assert.deepEqual(await account.locator("dt").allTextContents(), ["租户", "应用", "账号", "设备"]);
+      assert.deepEqual(await account.locator("dd").allTextContents(), [
+        `${tenant} · #${session.tenant_id}`, `dispatch · #${session.app_id}`,
+        `buyer · 用户 ${userID}`, `${deviceKey} · #${session.device_id}`,
+      ]);
+      assert.ok(await account.evaluate((node) => node.scrollWidth <= node.clientWidth));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      return session;
+    };
+    const first = await login(fixture.host_tenant, "scope-desk", fixture.host_user);
+    await capture(page, "session-scope-first");
+    await interact(page, "DELETE", `/v1/devices/${first.device_id}`, 204,
+      () => keyboard(page, page.locator("#logout"), "Enter"));
+    await account.waitFor({state: "hidden"});
+    assert.equal(await account.locator("dt").count(), 0);
+    await fields(page, "#login-form", {password: "incorrect-fixture-password"});
+    await interact(page, "POST", "/v1/sessions", 401, () => keyboard(page, loginButton, "Enter"));
+    assert.equal(await account.locator("dd").count(), 0);
+    const second = await login(fixture.peer_tenant, "scope-phone", fixture.other_buyer);
+    for (const field of ["tenant_id", "app_id", "user_id", "device_id"]) assert.notEqual(second[field], first[field]);
+    await capture(page, "session-scope-switched");
+    return 2;
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function adminPage(origin, token) {
   const page = await workbench(origin);
   await keyboard(page, page.locator("#admin-mode"), "Enter");
@@ -107,6 +151,7 @@ async function readAnchor(page) {
 }
 
 try {
+  const sessionScopes = await checkDeviceScopes();
   const [host, peer] = await Promise.all([
     adminPage(fixture.host_origin, fixture.host_admin),
     adminPage(fixture.peer_origin, fixture.peer_admin),
@@ -367,6 +412,7 @@ try {
     link_id: linkID, channel_id: channelID, seq, grant_epoch: receipt.grant_epoch,
     revoke_confirmed_ms: revokeConfirmed, attachment_sent_ms: attachmentSent,
     search_sent_ms: searchSent, reconnect_sent_ms: reconnectSent, device_authorizations: receipt.device_authorizations.length,
+    session_scopes_verified: sessionScopes,
     offline_sequences: missedSeqs, anchored_sequence: Number(reading[0]), viewport_width: width, retried_sequence: originallyCommitted,
   }));
 } finally {

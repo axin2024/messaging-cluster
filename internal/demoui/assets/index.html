@@ -25,7 +25,7 @@
     <section id="workspace" class="workspace" hidden>
       <aside>
         <div class="sidebar-title"><h1>会话</h1><button type="button" id="reload">刷新</button></div>
-        <div id="accounts" class="accounts"></div>
+        <dl id="accounts" class="accounts" aria-label="当前登录设备"></dl>
         <form id="create-direct" class="inline-form">
           <label class="sr-only" for="peer">对方用户 ID</label><input id="peer" name="user_id" inputmode="numeric" pattern="[0-9]+" placeholder="对方用户 ID" required>
           <button type="submit">私聊</button>
