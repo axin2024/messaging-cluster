@@ -1,20 +1,58 @@
 import { $, action, displayDate, element, feedback, form, identifier, json, key, list, request, rowButton, saveResponse } from "./project-common.js";
 
-const member = { token: "", links: [], project: null, channels: [], channel: null, thread: null, quote: null };
-let timelineCursor = "";
+const member = { token: "", session: null, links: [], project: null, channels: [], channel: null, thread: null, quote: null };
+const drafts = new Map();
+const pendingSends = new Map();
+let timeline = newTimeline();
 let threadCursor = "";
 let searchCursor = "";
 let searchQuery = "";
+let searchPolicy = null;
+let timelineNeedsReconnect = false;
+
+function newTimeline() {
+  return { items: [], cursor: "", epoch: null, pendingAfter: null, request: 0 };
+}
+
+function updateChannelConnection(message, reconnect = false) {
+  timelineNeedsReconnect = reconnect;
+  $("channel-connection").textContent = message;
+  $("timeline-refresh").textContent = reconnect ? "重新连接频道" : "更新消息";
+}
+
+function showPane(pane, focus) {
+  $("member-workspace").dataset.memberPane = pane;
+  $("member-details").hidden = pane !== "details";
+  $("channel-details-open").setAttribute("aria-expanded", String(pane === "details"));
+  focus?.focus();
+}
+
+function draftKey(channel = member.channel, thread = member.thread) {
+  return `${channel.channel_id}/${thread || 0}`;
+}
+
+function restoreDraft() {
+  $("message-body").value = member.channel ? drafts.get(draftKey()) || "" : "";
+}
+
+function discardChannelDrafts(channel) {
+  if (!channel) return;
+  const prefix = `${channel.channel_id}/`;
+  for (const data of [drafts, pendingSends]) {
+    for (const key of data.keys()) if (key.startsWith(prefix)) data.delete(key);
+  }
+}
 
 function resetSearch() {
   searchCursor = "";
   searchQuery = "";
+  searchPolicy = null;
   $("search-results").hidden = true;
   $("search-list").replaceChildren();
   $("search-more").hidden = true;
 }
 
-function resetThread() {
+function resetThread(restore = false) {
   member.thread = null;
   member.quote = null;
   threadCursor = "";
@@ -23,17 +61,31 @@ function resetThread() {
   $("mention-candidates").replaceChildren();
   $("clear-reference").hidden = true;
   $("compose-title").textContent = "新消息";
+  if (restore) {
+    $("compose").reset();
+    restoreDraft();
+  }
+  renderPendingSend();
 }
 
 function resetChannel() {
   member.channel = null;
-  timelineCursor = "";
+  timeline = newTimeline();
+  showPane("list");
   $("member-channel").hidden = true;
+  $("channel-details-open").hidden = true;
+  $("channel-facts").replaceChildren();
+  $("channel-title").textContent = "";
+  $("channel-scope").textContent = "";
+  $("message-audience").textContent = "";
+  updateChannelConnection("");
   $("timeline").replaceChildren();
   $("timeline-more").hidden = true;
+  $("timeline-latest").hidden = true;
   $("mentions").hidden = true;
   $("mentions").replaceChildren();
   $("legacy-tools").hidden = true;
+  $("legacy-tools").open = false;
   $("legacy-preview").hidden = true;
   $("legacy-preview").replaceChildren();
   $("legacy-publication").reset();
@@ -68,19 +120,27 @@ function renderChannels() {
 }
 
 async function access(operation) {
-  const token = member.token;
+  const { token, project, channel } = member;
   try {
     return await operation(token);
   } catch (error) {
-    if (token !== member.token) throw error;
+    if (token !== member.token || project !== member.project || channel !== member.channel) throw error;
     if (error.status === 404 || error.status === 401) {
+      if (error.status === 401) {
+        drafts.clear();
+        pendingSends.clear();
+      } else {
+        for (const previous of member.channels) discardChannelDrafts(previous);
+      }
       resetProject();
       const links = error.status === 404 ? (await json(token, "/v1/shared-projects").catch(() => ({ items: [] }))).items : [];
-      if (token === member.token) {
+      if (token === member.token && !member.project) {
         member.links = links;
         renderMemberLinks();
+        $("member-refresh").focus();
       }
     } else if (error.code === "refresh_shared_cursor") {
+      discardChannelDrafts(channel);
       resetSearch();
       resetChannel();
       renderChannels();
@@ -90,23 +150,50 @@ async function access(operation) {
 }
 
 async function refreshProjects(restore = false) {
-  const token = member.token;
-  const priorLink = member.project?.link_id;
-  const priorChannel = member.channel?.channel_id;
-  resetProject();
-  const { items } = await access((token) => json(token, "/v1/shared-projects"));
-  if (member.token !== token) return;
-  member.links = items;
-  renderMemberLinks();
-  if (!restore || !priorLink) return;
-  const link = items.find((link) => link.link_id === priorLink);
-  if (!link) {
-    feedback("重新鉴权完成。此前打开的项目已不可访问。", true);
-    return;
+  const { token, project, channel } = member;
+  const active = () => token === member.token && project === member.project && channel === member.channel;
+  if (channel) updateChannelConnection("重新验证频道权限…");
+  resetSearch();
+  try {
+    const { items } = await access((token) => json(token, "/v1/shared-projects"));
+    if (!active()) return;
+    member.links = items;
+    if (!restore || !project) {
+      renderMemberLinks();
+      return;
+    }
+    const link = items.find((link) => link.link_id === project.link_id);
+    if (!link) {
+      for (const previous of member.channels) discardChannelDrafts(previous);
+      resetProject();
+      renderMemberLinks();
+      feedback("重新鉴权完成。此前打开的项目已不可访问。", true);
+      $("member-refresh").focus();
+      return;
+    }
+    const { items: channels } = await access((token) => json(token, `/v1/partner-links/${link.link_id}/channels`));
+    if (!active()) return;
+    const updatedChannel = channels.find((item) => item.channel_id === channel?.channel_id);
+    for (const previous of member.channels) {
+      if (!channels.some((item) => item.channel_id === previous.channel_id)) discardChannelDrafts(previous);
+    }
+    Object.assign(project, link);
+    member.channels = channels;
+    renderMemberLinks();
+    if (updatedChannel) {
+      Object.assign(channel, updatedChannel);
+      renderChannelScope();
+      await loadTimeline();
+      if (active() && member.thread) await loadThread();
+    } else if (channel) {
+      resetChannel();
+      feedback("重新鉴权完成。此前打开的频道已不可访问。", true);
+    }
+    renderChannels();
+  } catch (error) {
+    if (active() && channel) updateChannelConnection("连接中断，等待重新连接", true);
+    throw error;
   }
-  await chooseProject(link);
-  const channel = member.channels.find((channel) => channel.channel_id === priorChannel);
-  if (channel) await chooseChannel(channel);
 }
 
 async function chooseProject(link) {
@@ -131,23 +218,55 @@ function channelEndpoint(channel = member.channel) {
   return `/v1/shared-channels/${channel.channel_id}`;
 }
 
-async function chooseChannel(channel) {
+async function chooseChannel(channel, through = 0) {
   resetChannel();
   member.channel = channel;
   renderChannels();
   $("member-channel").hidden = false;
+  $("channel-details-open").hidden = false;
+  renderChannelScope();
+  restoreDraft();
+  renderPendingSend();
+  showPane("messages", $("channel-title"));
+  await loadTimeline(false, through);
+}
+
+function organization(side) {
+  const prefix = side === "host" ? "host" : "peer";
+  return `${member.project[`${prefix}_tenant`]}/${member.project[`${prefix}_app`]}`;
+}
+
+function renderChannelScope() {
+  const { channel, project } = member;
+  $("member-heading").textContent = project.space_title;
   $("channel-title").textContent = channel.title;
-  const host = `${member.project.host_tenant}/${member.project.host_app}`;
-  const peer = `${member.project.peer_tenant}/${member.project.peer_app}`;
+  const host = organization("host");
+  const peer = organization("peer");
+  const shared = channel.audience === "shared";
+  const audience = shared ? `${host}、${peer}` : host;
   const history = channel.history_from === "join" ? "从本人加入后读取" : "从频道最早处读取";
-  $("message-audience").textContent = `接收组织 ${channel.audience === "host" ? host : `${host}、${peer}`} · ${history}`;
-  $("legacy-tools").hidden = member.project.my_side !== "host" || channel.audience !== "shared";
-  await loadTimeline();
+  $("channel-scope").textContent = `${shared ? "共享频道" : "组织内频道"} · ${audience}`;
+  $("message-audience").textContent = `发送至 ${audience}`;
+  $("channel-facts").replaceChildren(
+    element("dt", "频道"), element("dd", `${channel.title} · #${channel.channel_id}`),
+    element("dt", "本方组织"), element("dd", organization(project.my_side)),
+    element("dt", "当前授权主体"), element("dd", `${member.session.display_name} · 用户 ${member.session.user_id}`),
+    element("dt", "接收组织"), element("dd", audience),
+    element("dt", "历史起点"), element("dd", history),
+  );
+  $("legacy-tools").hidden = project.my_side !== "host" || !shared;
 }
 
 function messageNode(item, thread = false) {
   const node = element("li", "");
-  node.append(element("small", `#${item.seq} · 组织 ${item.sender_tenant} · 成员 ${item.sender_user} · ${displayDate(item.created_at)}`));
+  node.dataset.seq = item.seq;
+  const external = item.sender_tenant !== member.session.tenant_id;
+  const own = member.project.my_side;
+  const sender = external ? (own === "host" ? "peer" : "host") : own;
+  node.append(
+    element("small", external ? "合作组织" : "本方组织", `sender-side${external ? " external" : ""}`),
+    element("small", ` ${organization(sender)} · 成员 ${item.sender_user} · ${displayDate(item.created_at)} · #${item.seq}`),
+  );
   if (item.root_seq) node.append(element("small", ` · 回复 #${item.root_seq}`));
   if (item.quote_seq) node.append(element("small", ` · 引用 #${item.quote_seq}`));
   node.append(element("p", item.body));
@@ -159,28 +278,90 @@ function messageNode(item, thread = false) {
     $("message-body").focus();
   }));
   for (const file of item.attachments || []) {
-    actions.append(rowButton(`下载 ${file.filename}`, undefined, () => downloadFile(item.seq, file)));
+    const attachment = element("div", "", "attachment");
+    attachment.append(
+      rowButton(`下载 ${file.filename}`, undefined, () => downloadFile(item.seq, file)),
+      element("small", `${file.content_type} · ${new Intl.NumberFormat("zh-CN").format(file.size)} 字节`),
+    );
+    actions.append(attachment);
   }
   node.append(actions);
   return node;
 }
 
-async function loadTimeline(append = false) {
-  const channel = member.channel;
-  if (!channel) return;
+function readingPosition() {
   const target = $("timeline");
-  if (!append) target.replaceChildren();
-  const cursor = append ? `?cursor=${encodeURIComponent(timelineCursor)}` : "";
-  const page = await access((token) => json(token, `${messagePath(channel)}${cursor}`));
-  if (member.channel !== channel) return;
-  if (page.items.length) {
-    target.append(...page.items.map((item) => messageNode(item)));
-  } else if (!append) {
-    target.append(element("li", "频道还没有当前授权可见的消息。", "muted"));
+  if (target.scrollHeight - target.clientHeight - target.scrollTop <= 16) return null;
+  const top = target.getBoundingClientRect().top;
+  const anchor = Array.from(target.querySelectorAll("[data-seq]")).find((node) => node.getBoundingClientRect().bottom > top);
+  return anchor ? { seq: Number(anchor.dataset.seq), offset: anchor.getBoundingClientRect().top - top } : null;
+}
+
+function renderTimeline(position) {
+  const target = $("timeline");
+  const nodes = [];
+  const formatDay = new Intl.DateTimeFormat("zh-CN", { dateStyle: "long" });
+  let lastDay, unreadCount = 0;
+  for (const item of timeline.items) {
+    const day = formatDay.format(new Date(item.created_at));
+    if (day !== lastDay) nodes.push(element("li", day, "timeline-divider"));
+    lastDay = day;
+    if (timeline.pendingAfter !== null && item.seq > timeline.pendingAfter) {
+      if (!unreadCount) nodes.push(element("li", "以下为新消息", "timeline-divider new-boundary"));
+      unreadCount++;
+    }
+    nodes.push(messageNode(item));
   }
-  timelineCursor = page.cursor;
-  $("authority").textContent = `授权代际 ${page.grant_epoch} · 合作 ${displayDate(member.project.expires_at)} 到期`;
+  target.replaceChildren(...(nodes.length ? nodes : [element("li", "频道还没有当前授权可见的消息。", "muted")]));
+  const anchor = position && Array.from(target.querySelectorAll("[data-seq]")).find((node) => Number(node.dataset.seq) >= position.seq);
+  if (anchor) target.scrollTop += anchor.getBoundingClientRect().top - target.getBoundingClientRect().top - position.offset;
+  else target.scrollTop = target.scrollHeight;
+  const latest = $("timeline-latest");
+  latest.textContent = `${unreadCount} 条新消息，跳到最新`;
+  latest.hidden = !unreadCount;
+}
+
+async function loadTimeline(append = false, through = 0) {
+  const { channel } = member;
+  if (!channel) return;
+  const state = timeline;
+  const job = ++state.request;
+  const active = () => member.channel === channel && timeline === state && state.request === job;
+  const lastSeq = state.items.at(-1)?.seq || 0;
+  const horizon = Math.max(lastSeq, through);
+  const items = new Map((append ? state.items : []).map((item) => [item.seq, item]));
+  let cursor = append ? state.cursor : "";
+  let epoch = append ? state.epoch : null;
+  let page;
+  updateChannelConnection(state.epoch === null ? "正在连接…" : "正在补拉消息…");
+  try {
+    do {
+      const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      page = await access((token) => json(token, `${messagePath(channel)}${query}`));
+      if (!active()) return;
+      epoch ??= page.grant_epoch;
+      for (const item of page.items) items.set(item.seq, item);
+      cursor = page.cursor;
+    } while (!append && page.has_more && page.items.at(-1)?.seq <= horizon);
+  } catch (error) {
+    if (active()) updateChannelConnection("连接中断，等待重新连接", true);
+    throw error;
+  }
+  if (state.epoch !== null && state.epoch !== epoch) {
+    state.pendingAfter = null;
+    resetSearch();
+    resetThread(true);
+  }
+  const position = state.epoch === epoch ? readingPosition() : null;
+  if (!append && position && items.size && [...items.keys()].at(-1) > lastSeq) state.pendingAfter ??= lastSeq;
+  if (!position) state.pendingAfter = null;
+  state.items = [...items.values()];
+  state.cursor = cursor;
+  state.epoch = epoch;
+  $("authority").textContent = `授权代际 ${epoch} · 合作 ${displayDate(member.project.expires_at)} 到期`;
+  updateChannelConnection("已同步");
   $("timeline-more").hidden = !page.has_more;
+  renderTimeline(position);
 }
 
 function updateComposer() {
@@ -192,6 +373,9 @@ function updateComposer() {
 async function openThread(root) {
   resetThread();
   member.thread = root;
+  $("compose").reset();
+  restoreDraft();
+  renderPendingSend();
   $("thread-title").textContent = `主题 #${root}`;
   $("thread").hidden = false;
   updateComposer();
@@ -213,20 +397,56 @@ async function loadThread(append = false) {
 async function search(append = false) {
   const project = member.project;
   const q = searchQuery;
-  const params = new URLSearchParams({ q });
-  if (append) params.set("cursor", searchCursor);
-  else $("search-list").replaceChildren();
-  const page = await access((token) => json(token, `/v1/partner-links/${project.link_id}/search?${params}`));
+  const cursor = append ? searchCursor : "";
+  if (!append) $("search-list").replaceChildren();
+  const page = await searchPage(project, q, cursor);
   if (member.project !== project || searchQuery !== q) return;
+  if (append && searchPolicy !== page.policy_rev) {
+    resetSearch();
+    searchQuery = q;
+    await search();
+    return;
+  }
+  searchPolicy = page.policy_rev;
   $("search-results").hidden = false;
+  $("search-revision").textContent = `检索策略版本 ${searchPolicy}`;
   $("search-more").hidden = !page.has_more;
   if (!page.items.length && !append) $("search-list").append(element("p", "没有匹配的可见内容。", "muted"));
   for (const item of page.items) {
     const row = element("article", "");
-    row.append(element("small", `${project.space_title} / ${item.channel_title} · #${item.seq} · ${displayDate(item.created_at)}`), element("p", item.snippet));
+    row.append(
+      element("small", `${project.space_title} / ${item.channel_title} · #${item.seq} · ${displayDate(item.created_at)}`),
+      element("p", item.snippet),
+      rowButton(`定位消息 #${item.seq}`, undefined, () => openSearchResult(project, q, cursor, item)),
+    );
     $("search-list").append(row);
   }
   searchCursor = page.search_cursor;
+}
+
+function searchPage(project, q, cursor) {
+  const params = new URLSearchParams({ q });
+  if (cursor) params.set("cursor", cursor);
+  return access((token) => json(token, `/v1/partner-links/${project.link_id}/search?${params}`));
+}
+
+async function openSearchResult(project, q, cursor, item) {
+  const page = await searchPage(project, q, cursor);
+  if (member.project !== project || searchQuery !== q) return;
+  const channel = member.channels.find((channel) => channel.channel_id === item.channel_id);
+  resetSearch();
+  if (!channel || !page.items.some((hit) => hit.channel_id === item.channel_id && hit.seq === item.seq)) {
+    await loadTimeline();
+    feedback("此搜索结果已不可访问。", true);
+    return;
+  }
+  if (member.channel === channel) await loadTimeline(false, item.seq);
+  else await chooseChannel(channel, item.seq);
+  const message = $("timeline").querySelector(`[data-seq="${item.seq}"]`);
+  if (member.channel !== channel || !message) return;
+  message.tabIndex = -1;
+  message.focus({ preventScroll: true });
+  message.scrollIntoView({ block: "nearest" });
 }
 
 async function downloadFile(seq, file) {
@@ -267,46 +487,121 @@ async function loadMentions() {
     undefined, () => openThread(item.root_seq || item.seq))), "此频道没有可见提醒。");
 }
 
-async function uploadFile(token, file) {
-  if (file.size < 1 || file.size > 10 * 1024 * 1024) throw new Error("附件必须大于 0 字节且不超过 10 MiB。");
-  if (!crypto.subtle) throw new Error("附件上传需要 HTTPS 或本机回环地址。");
-  const hashes = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
-  const sha256 = Array.from(hashes, (value) => value.toString(16).padStart(2, "0")).join("");
-  const data = { filename: file.name, content_type: file.type || "application/octet-stream", size: file.size, sha256 };
-  const attachment = await json(token, "/v1/attachments", "POST", data);
-  await request(token, `/v1/attachments/${attachment.id}/content`, { method: "PUT", body: file });
-  return attachment.id;
+async function uploadFile(token, entry) {
+  const { file } = entry;
+  if (!entry.id) {
+    if (!crypto.subtle) throw new Error("附件上传需要 HTTPS 或本机回环地址。");
+    const hashes = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+    const sha256 = Array.from(hashes, (value) => value.toString(16).padStart(2, "0")).join("");
+    const data = { filename: file.name, content_type: file.type || "application/octet-stream", size: file.size, sha256 };
+    const attachment = await json(token, "/v1/attachments", "POST", data);
+    entry.id = attachment.id;
+  }
+  if (!entry.ready) {
+    await request(token, `/v1/attachments/${entry.id}/content`, { method: "PUT", body: file });
+    entry.ready = true;
+  }
+  return entry.id;
+}
+
+function renderPendingSend() {
+  const pending = member.channel && pendingSends.get(draftKey());
+  $("pending-send").hidden = !pending;
+  $("pending-send-body").textContent = pending ? pending.input.body || pending.files.map(({ file }) => file.name).join("、") : "";
+  $("pending-send-state").textContent = pending?.sending ? "↻ 正在发送" : "⚠ 发送未确认";
+  $("pending-send-state").dataset.failed = String(!pending?.sending);
+  $("send-retry").hidden = !pending || pending.sending;
+  $("send-discard").hidden = !pending || pending.sending;
+}
+
+async function sendPending(pending) {
+  if (!pending || pending.sending) return;
+  const { channel, thread, scope, input } = pending;
+  const { token } = member;
+  pending.sending = true;
+  renderPendingSend();
+  try {
+    await access(async (token) => {
+      input.attachments = [];
+      for (const entry of pending.files) input.attachments.push(await uploadFile(token, entry));
+      if (pendingSends.get(scope) !== pending || member.token !== token) return;
+      await json(token, messagePath(channel), "POST", input);
+    });
+  } finally {
+    pending.sending = false;
+    renderPendingSend();
+  }
+  if (token !== member.token || pendingSends.get(scope) !== pending) return;
+  pendingSends.delete(scope);
+  renderPendingSend();
+  if (drafts.get(scope) === input.body) drafts.delete(scope);
+  if (member.channel?.channel_id !== channel.channel_id) return;
+  if (member.thread === thread && $("message-body").value === input.body) {
+    $("compose").reset();
+    $("mention-candidates").replaceChildren();
+    member.quote = null;
+    updateComposer();
+  }
+  await loadTimeline();
+  if (thread && member.thread === thread) await loadThread();
 }
 
 form("member-login", async (data) => {
   const response = await json("", "/v1/sessions", "POST", Object.fromEntries(data));
   member.token = response.token;
+  member.session = response.session;
   $("member-login").reset();
   $("member-login").hidden = true;
   $("member-workspace").hidden = false;
-  $("member-identity").textContent = `${response.session.display_name} · 用户 ${response.session.user_id} · ${response.session.device_key}`;
+  $("member-identity").textContent = `${data.get("tenant")}/${data.get("app")} · ${response.session.display_name} · 用户 ${response.session.user_id} · 设备 ${response.session.device_key}`;
   await refreshProjects();
 });
 
 action($("member-logout"), () => {
   member.token = "";
+  member.session = null;
   member.links = [];
+  drafts.clear();
+  pendingSends.clear();
   resetProject();
   renderMemberLinks();
   $("member-workspace").hidden = true;
   $("member-login").hidden = false;
 });
 action($("member-refresh"), () => refreshProjects(true));
-action($("timeline-refresh"), () => loadTimeline());
+action($("member-list-back"), () => showPane("list", $("member-channels").querySelector('[aria-current="true"]')));
+action($("channel-details-open"), () => showPane("details", $("member-details-title")));
+action($("channel-details-close"), () => showPane("messages", $("channel-details-open")));
+action($("timeline-refresh"), () => timelineNeedsReconnect ? refreshProjects(true) : loadTimeline());
 action($("mentions-refresh"), loadMentions);
 action($("preview-mentions"), previewMentions);
 $("compose").elements.mention_side.addEventListener("change", () => $("mention-candidates").replaceChildren());
 $("compose").elements.mention_role.addEventListener("input", () => $("mention-candidates").replaceChildren());
 action($("timeline-more"), () => loadTimeline(true));
-action($("thread-close"), resetThread);
+action($("timeline-latest"), () => {
+  timeline.pendingAfter = null;
+  renderTimeline(null);
+  $("timeline").focus();
+});
+action($("thread-close"), () => resetThread(true));
 action($("thread-more"), () => loadThread(true));
 action($("clear-reference"), () => { member.quote = null; updateComposer(); });
 action($("search-more"), () => search(true));
+action($("send-retry"), () => sendPending(pendingSends.get(draftKey())));
+action($("send-discard"), () => {
+  pendingSends.delete(draftKey());
+  renderPendingSend();
+  $("message-body").focus();
+});
+$("message-body").addEventListener("input", ({ target }) => {
+  if (member.channel) drafts.set(draftKey(), target.value);
+});
+window.addEventListener("offline", () => {
+  if (member.channel) updateChannelConnection("连接中断，等待重新连接", true);
+});
+window.addEventListener("online", () => {
+  if (member.channel) updateChannelConnection("网络已恢复，可以重新连接", true);
+});
 
 form("search", async (data) => {
   resetSearch();
@@ -316,27 +611,21 @@ form("search", async (data) => {
 
 form("compose", async (data) => {
   const { channel, thread, quote } = member;
+  const scope = draftKey(channel, thread);
+  if (pendingSends.has(scope)) throw new Error("请先处理上方未确认的消息。");
   const body = data.get("body");
   const files = data.getAll("files").filter((file) => file.name);
   if (!body.trim() && !files.length) throw new Error("请输入消息内容或添加附件。");
   if (files.length > 8) throw new Error("每条消息最多包含 8 个附件。");
+  if (files.some((file) => file.size < 1 || file.size > 10 * 1024 * 1024)) throw new Error("附件必须大于 0 字节且不超过 10 MiB。");
   const input = { client_id: key(), body };
   if (thread) input.root_seq = thread;
   if (quote) input.quote_seq = quote;
   input.mention_users = data.getAll("mention_user").map((value) => identifier(value));
   if (input.mention_users.length > 20) throw new Error("每条消息最多提醒 20 位成员。");
-  await access(async (token) => {
-    input.attachments = [];
-    for (const file of files) input.attachments.push(await uploadFile(token, file));
-    await json(token, messagePath(channel), "POST", input);
-  });
-  if (member.channel !== channel) return;
-  $("compose").reset();
-  $("mention-candidates").replaceChildren();
-  member.quote = null;
-  updateComposer();
-  await loadTimeline();
-  if (thread && member.thread === thread) await loadThread();
+  const pending = { channel, thread, scope, input, files: files.map((file) => ({ file })), sending: false };
+  pendingSends.set(scope, pending);
+  await sendPending(pending);
 });
 
 form("legacy-publication", async (data, operation) => {

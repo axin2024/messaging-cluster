@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -10,6 +11,30 @@ const fixture = JSON.parse(Buffer.concat(chunks).toString());
 const browser = await chromium.launch({ executablePath: process.env.MESSAGING_BROWSER_BIN || undefined });
 const message = "procurement browser evidence";
 const filename = "spec-browser.txt";
+const width = fixture.width || 1280;
+
+async function capture(page, name) {
+  const directory = process.env.MESSAGING_BROWSER_EVIDENCE;
+  if (directory) await page.screenshot({ path: join(directory, `${name}-${width}.png`), fullPage: true });
+}
+
+async function keyboard(page, control, key) {
+  await control.waitFor();
+  for (let index = 0; index < 100; index++) {
+    if (await control.evaluate(node => node === document.activeElement)) {
+      if (key) await page.keyboard.press(key);
+      return;
+    }
+    await page.keyboard.press("Tab");
+  }
+  assert.fail("The action could not be reached by Tab.");
+}
+
+async function type(page, control, value) {
+  await keyboard(page, control);
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.insertText(String(value));
+}
 
 function responseFor(page, method, path) {
   return page.waitForResponse((response) => {
@@ -25,21 +50,21 @@ async function interact(page, method, path, status, action) {
 }
 
 async function workbench(origin) {
-  const page = await browser.newPage({ acceptDownloads: true });
+  const page = await browser.newPage({ acceptDownloads: true, viewport: { width, height: 840 } });
   page.setDefaultTimeout(8000);
   await page.goto(`${origin}/demo/project.html`);
   return page;
 }
 
 async function fields(page, form, values) {
-  for (const [name, value] of Object.entries(values)) await page.locator(`${form} [name=${name}]`).fill(String(value));
+  for (const [name, value] of Object.entries(values)) await type(page, page.locator(`${form} [name=${name}]`), value);
 }
 
 async function adminPage(origin, token) {
   const page = await workbench(origin);
-  await page.locator("#admin-mode").click();
+  await keyboard(page, page.locator("#admin-mode"), "Enter");
   await fields(page, "#admin-login", { token });
-  await page.locator("#admin-login button").click();
+  await keyboard(page, page.locator("#admin-login button"), "Enter");
   await page.locator("#admin-workspace").waitFor();
   return page;
 }
@@ -47,7 +72,7 @@ async function adminPage(origin, token) {
 async function grant(page, linkID, user) {
   await fields(page, "#change-grant", { user, version: 0 });
   const response = await interact(page, "POST", `/v1/admin/partner-links/${linkID}/grants`, 200,
-    () => page.locator("#change-grant button[value=grant]").click());
+    () => keyboard(page, page.locator("#change-grant button[value=grant]"), "Enter"));
   await page.locator("#grant-proof").getByText(/已授权/).waitFor();
   return response.json();
 }
@@ -55,11 +80,26 @@ async function grant(page, linkID, user) {
 async function memberPage(origin, tenant, username, deviceKey) {
   const page = await workbench(origin);
   await fields(page, "#member-login", { tenant, username, device_key: deviceKey, password: fixture.password });
-  await page.locator("#member-login button").click();
-  await page.locator("#member-links button").click();
-  await page.locator("#member-channels button").click();
+  await keyboard(page, page.locator("#member-login button"), "Enter");
+  await keyboard(page, page.locator("#member-links button"), "Enter");
+  await keyboard(page, page.locator("#member-channels").getByRole("button", { name: "到货规格 · 共享", exact: true }), "Enter");
   await page.locator("#timeline li").first().waitFor();
   return page;
+}
+
+async function sendText(page, path, text) {
+  await page.locator("#message-body").fill(text);
+  const response = await interact(page, "POST", path, 201, () => page.locator("#compose button[type=submit]").click());
+  await page.locator("#timeline").getByText(text, { exact: true }).waitFor();
+  return (await response.json()).seq;
+}
+
+async function readAnchor(page) {
+  return page.locator("#timeline").evaluate((timeline) => {
+    const top = timeline.getBoundingClientRect().top;
+    const first = Array.from(timeline.querySelectorAll("[data-seq]")).find((item) => item.getBoundingClientRect().bottom > top);
+    return [first?.dataset.seq, Math.round(first.getBoundingClientRect().top - top)];
+  });
 }
 
 try {
@@ -67,35 +107,53 @@ try {
     adminPage(fixture.host_origin, fixture.host_admin),
     adminPage(fixture.peer_origin, fixture.peer_admin),
   ]);
-  await host.locator("summary").getByText("创建空间", { exact: true }).click();
+  await keyboard(host, host.locator("summary").filter({ hasText: /^创建空间$/ }), "Enter");
   await fields(host, "#create-space", { key: "browser-procurement", title: "跨组织采购确认", purpose: "验证采购文件的授权与撤回" });
-  const created = await interact(host, "POST", "/v1/admin/shared-spaces", 201, () => host.locator("#create-space button").click());
+  const created = await interact(host, "POST", "/v1/admin/shared-spaces", 201, () => keyboard(host, host.locator("#create-space button"), "Enter"));
   const { space_id: spaceID } = await created.json();
-  await host.locator("summary").getByText("邀请合作组织", { exact: true }).click();
+  await keyboard(host, host.locator("summary").filter({ hasText: /^邀请合作组织$/ }), "Enter");
   await fields(host, "#invite", { peer_tenant: fixture.peer_tenant });
   await host.locator(`#invite-spaces option[value="${spaceID}"]`).waitFor({ state: "attached" });
-  await interact(host, "POST", `/v1/admin/shared-spaces/${spaceID}/invitations`, 201, () => host.locator("#invite button").click());
-  await peer.locator("#admin-refresh").click();
+  await interact(host, "POST", `/v1/admin/shared-spaces/${spaceID}/invitations`, 201, () => keyboard(host, host.locator("#invite button"), "Enter"));
+  await keyboard(peer, peer.locator("#admin-refresh"), "Enter");
   const signed = await interact(peer, "POST", new RegExp(`^/shared-spaces/${spaceID}/partners/\\d+/accept$`), 200,
-    () => peer.locator("#admin-invitations").getByRole("button", { name: "签认邀请" }).click());
+    () => keyboard(peer, peer.locator("#admin-invitations").getByRole("button", { name: "签认邀请" }), "Enter"));
   const { link_id: linkID } = await signed.json();
-  await host.locator("#admin-refresh").click();
-  await host.locator("#admin-links button").click();
-  await host.locator("#channel-controls summary").click();
+  await keyboard(host, host.locator("#admin-refresh"), "Enter");
+  await keyboard(host, host.locator("#admin-links button"), "Enter");
+  await keyboard(host, host.locator("#channel-controls summary"), "Enter");
   await fields(host, "#create-channel", { key: "dispatch", title: "到货规格" });
   const channel = await interact(host, "POST", `/v1/admin/partner-links/${linkID}/channels`, 201,
-    () => host.locator("#create-channel button").click());
+    () => keyboard(host, host.locator("#create-channel button"), "Enter"));
   const { channel_id: channelID } = await channel.json();
+  await fields(host, "#create-channel", { key: "internal", title: "内部采购核对" });
+  await keyboard(host, host.locator("#create-channel [name=audience]"), "End");
+  await interact(host, "POST", `/v1/admin/partner-links/${linkID}/channels`, 201,
+    () => keyboard(host, host.locator("#create-channel button"), "Enter"));
   await grant(host, linkID, fixture.host_user);
   const supplierGrant = await grant(peer, linkID, fixture.peer_user);
 
   const buyer = await memberPage(fixture.host_origin, fixture.host_tenant, "buyer", "buyer-web");
-  await buyer.locator("#message-body").fill(message);
-  await buyer.locator("#compose input[type=file]").setInputFiles({ name: filename, mimeType: "text/plain", buffer: Buffer.from("Synthetic purchase specification.\n") });
+  await type(buyer, buyer.locator("#message-body"), "共享频道草稿");
+  if (width < 781) await keyboard(buyer, buyer.locator("#member-list-back"), "Enter");
+  await keyboard(buyer, buyer.locator("#member-channels").getByRole("button", { name: "内部采购核对 · 内部" }), "Enter");
+  assert.equal(await buyer.locator("#message-body").inputValue(), "");
+  assert.equal(await buyer.locator("#channel-scope").textContent(), `组织内频道 · ${fixture.host_tenant}/dispatch`);
+  await type(buyer, buyer.locator("#message-body"), "采购方自己的草稿");
+  if (width < 781) await keyboard(buyer, buyer.locator("#member-list-back"), "Enter");
+  await keyboard(buyer, buyer.locator("#member-channels").getByRole("button", { name: "到货规格 · 共享" }), "Enter");
+  assert.equal(await buyer.locator("#message-body").inputValue(), "共享频道草稿");
+  await type(buyer, buyer.locator("#message-body"), message);
+  const [chooser] = await Promise.all([
+    buyer.waitForEvent("filechooser"),
+    keyboard(buyer, buyer.locator("#compose input[type=file]"), "Enter"),
+  ]);
+  await chooser.setFiles({ name: filename, mimeType: "text/plain", buffer: Buffer.from("Synthetic purchase specification.\n") });
   const sent = await interact(buyer, "POST", `/v1/shared-channels/${channelID}/messages`, 201,
-    () => buyer.locator("#compose button[type=submit]").click());
+    () => keyboard(buyer, buyer.locator("#compose button[type=submit]"), "Enter"));
   const { seq } = await sent.json();
   await buyer.locator("#timeline").getByText(message, { exact: true }).waitFor();
+  await capture(buyer, "shared-attachment-sent");
   const preview = await interact(host, "GET", `/v1/admin/partner-links/${linkID}/export-preview`, 200,
     () => host.locator("#preview-export").click());
   assert.deepEqual(await preview.json(), { snapshot_project_seq: 1, item_count: 1 });
@@ -105,11 +163,95 @@ try {
     (device) => memberPage(fixture.peer_origin, fixture.peer_tenant, "supplier", device),
   ));
   for (const device of [file, search, reconnect]) await device.locator("#timeline").getByText(message, { exact: true }).waitFor();
+  assert.equal(await file.locator("#channel-scope").textContent(), `共享频道 · ${fixture.host_tenant}/dispatch、${fixture.peer_tenant}/dispatch`);
+  assert.equal(await file.locator("#timeline .sender-side.external").textContent(), "合作组织");
+  assert.match(await file.locator("#timeline .attachment").textContent(), /text\/plain · 34 字节/);
+  await keyboard(file, file.locator("#channel-details-open"), "Enter");
+  await file.locator("#channel-facts").getByText(`用户 ${fixture.peer_user}`, { exact: false }).waitFor();
+  await file.locator("#channel-facts").getByText(`${fixture.host_tenant}/dispatch、${fixture.peer_tenant}/dispatch`, { exact: true }).waitFor();
+  await file.locator("#authority").getByText(/授权代际/).waitFor();
+  await capture(file, "shared-authorized-subject");
+  await keyboard(file, file.locator("#channel-details-close"), "Enter");
+  for (const width of [390, 320]) {
+    await file.setViewportSize({ width, height: 640 });
+    await keyboard(file, file.locator("#channel-details-open"), "Enter");
+    assert.equal(await file.locator("#member-content").isVisible(), false);
+    assert.equal(await file.locator("#member-details-title").evaluate((node) => document.activeElement === node), true);
+    assert.match(await file.locator("#channel-facts").textContent(), new RegExp(`本方组织${fixture.peer_tenant}/dispatch`));
+    await keyboard(file, file.locator("#channel-details-close"), "Enter");
+    assert.equal(await file.locator("#channel-details-open").evaluate((node) => document.activeElement === node), true);
+    await keyboard(file, file.locator("#member-list-back"), "Enter");
+    assert.equal(await file.locator("#member-channels button").evaluate((node) => document.activeElement === node), true);
+    await file.keyboard.press("Enter");
+    await file.locator("#timeline").getByText(message, { exact: true }).waitFor();
+    assert.equal(await file.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  await file.setViewportSize({ width, height: 840 });
+
+  const messagePath = `/v1/shared-channels/${channelID}/messages`;
+  for (let index = 1; index <= 4; index++) {
+    await sendText(buyer, messagePath, `早期记录 ${index}：校对采购规格与交付窗口\n`.repeat(7).trim());
+  }
+  await interact(reconnect, "GET", messagePath, 200, () => reconnect.locator("#timeline-refresh").click());
+  await reconnect.locator("#timeline [data-seq]").nth(4).waitFor();
+  await reconnect.locator("#timeline").evaluate((node) => { node.scrollTop = 36; });
+  const reading = await readAnchor(reconnect);
+  assert.deepEqual(reading[0], String(seq));
+  await reconnect.locator("#message-body").fill("供应商未发送的草稿");
+  await reconnect.context().setOffline(true);
+  await reconnect.getByText("连接中断，等待重新连接", { exact: true }).waitFor();
+  const missed = ["断线期间更新一：交付窗口已确认", "断线期间更新二：规格附件仍有效"];
+  const missedSeqs = [];
+  for (const body of missed) missedSeqs.push(await sendText(buyer, messagePath, body));
+  await reconnect.context().setOffline(false);
+  await interact(reconnect, "GET", "/v1/shared-projects", 200,
+    () => reconnect.getByRole("button", { name: "重新连接频道", exact: true }).click());
+  await reconnect.getByRole("button", { name: "2 条新消息，跳到最新" }).waitFor();
+  assert.deepEqual(await readAnchor(reconnect), reading);
+  assert.equal(await reconnect.locator("#message-body").inputValue(), "供应商未发送的草稿");
+  for (const body of missed) assert.equal(await reconnect.locator("#timeline").getByText(body, { exact: true }).count(), 1);
+  const lastTwo = await reconnect.locator("#timeline [data-seq]").evaluateAll((items) => items.slice(-2).map((node) => Number(node.dataset.seq)));
+  assert.deepEqual(lastTwo, missedSeqs);
+  await capture(reconnect, "reconnected-two-messages");
+  await interact(reconnect, "GET", messagePath, 200, () => reconnect.locator("#timeline-refresh").click());
+  await reconnect.getByRole("button", { name: "2 条新消息，跳到最新" }).click();
+  assert.equal(await reconnect.locator("#timeline .new-boundary").count(), 0);
+  assert.equal(await reconnect.locator("#timeline").evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop <= 1), true);
+
+  const retryText = "回执断开后用同一次提交重试";
+  const firstSend = Promise.withResolvers();
+  let retryPayload;
+  await buyer.route(`**${messagePath}`, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    retryPayload = route.request().postDataJSON();
+    const actual = await route.fetch();
+    assert.equal(actual.status(), 201);
+    firstSend.resolve((await actual.json()).seq);
+    await route.abort("connectionreset");
+  });
+  await buyer.locator("#message-body").fill(retryText);
+  await buyer.locator("#compose button[type=submit]").click();
+  await buyer.getByRole("button", { name: "重试发送" }).waitFor();
+  const originallyCommitted = await firstSend.promise;
+  await buyer.unroute(`**${messagePath}`);
+  const retry = await interact(buyer, "POST", messagePath, 201, () => buyer.getByRole("button", { name: "重试发送" }).click());
+  assert.deepEqual(retry.request().postDataJSON(), retryPayload);
+  assert.equal((await retry.json()).seq, originallyCommitted);
+  await buyer.locator("#pending-send").waitFor({ state: "hidden" });
+  await buyer.locator("#timeline").getByText(retryText, { exact: true }).waitFor();
+  assert.equal(await buyer.locator("#timeline").getByText(retryText, { exact: true }).count(), 1);
+
   await reconnect.context().setOffline(true);
   await fields(search, "#search", { q: "procurement" });
   const searchPath = `/v1/partner-links/${linkID}/search`;
   await interact(search, "GET", searchPath, 200, () => search.locator("#search button").click());
   await search.locator("#search-list").getByText(message, { exact: true }).waitFor();
+  const result = () => search.locator("#search-list").getByRole("button", { name: `定位消息 #${seq}`, exact: true });
+  await result().click();
+  await search.waitForFunction((sequence) => document.activeElement?.dataset.seq === sequence, String(seq));
+  await interact(search, "GET", searchPath, 200, () => search.locator("#search button").click());
+  await result().waitFor();
+  await capture(search, "before-revocation");
 
   // Hold the browser's download request so the ticket remains unused until after the other gateway commits the revoke.
   const contentPath = "/v1/shared-attachment-content";
@@ -151,14 +293,24 @@ try {
   assert.equal(downloads, 0);
 
   const searchSent = Date.now();
-  const searchDenied = await interact(search, "GET", searchPath, 404, () => search.locator("#search button").click());
+  const searchDenied = await interact(search, "GET", searchPath, 404, () => result().click());
   assert.deepEqual(await searchDenied.json(), { error: "not_found" });
   await search.locator("#search-results").waitFor({ state: "hidden" });
   await search.locator("#timeline li").first().waitFor({ state: "detached" });
+  for (const page of [file, search]) {
+    assert.equal(await page.locator("#channel-title").textContent(), "");
+    assert.equal(await page.locator("#channel-scope").textContent(), "");
+    assert.equal(await page.locator("#channel-facts dd").count(), 0);
+    assert.equal(await page.locator("#timeline .attachment").count(), 0);
+    assert.equal(await page.locator("#search-list").getByText(message, { exact: true }).count(), 0);
+    await page.locator("#member-links").getByText(/没有有效的项目授权/).waitFor();
+  }
+  await capture(search, "after-search-revocation");
 
   await reconnect.context().setOffline(false);
   const reconnectSent = Date.now();
-  const refreshed = await interact(reconnect, "GET", "/v1/shared-projects", 200, () => reconnect.locator("#member-refresh").click());
+  const refreshed = await interact(reconnect, "GET", "/v1/shared-projects", 200,
+    () => reconnect.getByRole("button", { name: "重新连接频道", exact: true }).click());
   assert.deepEqual((await refreshed.json()).items, []);
   await reconnect.locator("#feedback").getByText(/此前打开的项目已不可访问/).waitFor();
   assert.equal(await reconnect.locator("#timeline li").count(), 0);
@@ -167,6 +319,7 @@ try {
     link_id: linkID, channel_id: channelID, seq, grant_epoch: receipt.grant_epoch,
     revoke_confirmed_ms: revokeConfirmed, attachment_sent_ms: attachmentSent,
     search_sent_ms: searchSent, reconnect_sent_ms: reconnectSent, device_authorizations: receipt.device_authorizations.length,
+    offline_sequences: missedSeqs, anchored_sequence: Number(reading[0]), viewport_width: width, retried_sequence: originallyCommitted,
   }));
 } finally {
   await browser.close();

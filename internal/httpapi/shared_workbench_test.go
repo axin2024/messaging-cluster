@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,11 +19,18 @@ func TestSharedWorkbenchOnMySQL(t *testing.T) {
 	if os.Getenv("MESSAGING_BROWSER_TEST") != "1" {
 		t.Skip("set MESSAGING_BROWSER_TEST=1 to run the real browser workbench acceptance")
 	}
+	for _, width := range []int{1280, 390} {
+		t.Run(strconv.Itoa(width), func(t *testing.T) { checkSharedWorkbench(t, width) })
+	}
+}
+
+func checkSharedWorkbench(t *testing.T, width int) {
 	dsn := testMySQLDSN(t)
 	storage := syncTestStore(t, dsn)
 	dir := t.TempDir()
-	hostGateway := gatewayTestServerWithMedia(t, storage, "workbench-host", attachmentTestStorage(t, dir))
-	peerGateway := gatewayTestServerWithMedia(t, storage, "workbench-peer", attachmentTestStorage(t, dir))
+	tag := strconv.Itoa(width)
+	hostGateway := gatewayTestServerWithMedia(t, storage, "workbench-host-"+tag, attachmentTestStorage(t, dir))
+	peerGateway := gatewayTestServerWithMedia(t, storage, "workbench-peer-"+tag, attachmentTestStorage(t, dir))
 	hostHTTP := httptest.NewServer(demoui.Attach(hostGateway.Config.Handler))
 	t.Cleanup(hostHTTP.Close)
 	peerHTTP := httptest.NewServer(demoui.Attach(peerGateway.Config.Handler))
@@ -36,6 +44,7 @@ func TestSharedWorkbenchOnMySQL(t *testing.T) {
 		"host_origin": hostHTTP.URL, "peer_origin": peerHTTP.URL, "password": messageTestPassword,
 		"host_tenant": buyerTenant, "host_admin": buyerAdmin, "host_user": buyer.Session.UserID,
 		"peer_tenant": supplierTenant, "peer_admin": supplierAdmin, "peer_user": supplier.Session.UserID,
+		"width": width,
 	})
 	if err != nil {
 		t.Fatal(err)
