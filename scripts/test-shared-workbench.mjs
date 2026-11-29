@@ -165,6 +165,17 @@ try {
       output: join(process.env.MESSAGING_BROWSER_EVIDENCE, "workbench"), executablePath: process.env.MESSAGING_BROWSER_BIN,
       content: "#channel-title", control: "#channel-details-open", coldSelector: "#timeline:has([data-seq])",
       prepare: page => chooseChannel(page, fixture.host_tenant, "buyer", "buyer-visual"),
+      loadedTabs: {
+        switches: [{
+          label: "消息 → 频道详情",
+          control: "#channel-details-open",
+          feedback: "#member-details-title",
+          prepare: async page => {
+            const close = page.locator("#channel-details-close");
+            if (await close.isVisible()) await close.click();
+          },
+        }],
+      },
       milestones: ["navigation", "member authentication", "shared channel selected", "authorized timeline visible"],
     });
   }
