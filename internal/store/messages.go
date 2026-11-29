@@ -13,15 +13,16 @@ import (
 )
 
 type Message struct {
-	ConversationID uint64     `json:"conversation_id"`
-	Seq            uint64     `json:"seq"`
-	SenderID       uint64     `json:"sender_id"`
-	ClientID       string     `json:"client_id"`
-	Body           string     `json:"body"`
-	CreatedAt      time.Time  `json:"created_at"`
-	Expired        bool       `json:"expired,omitempty"`
-	RetractedAt    *time.Time `json:"retracted_at,omitempty"`
-	AttachmentIDs  []uint64   `json:"attachment_ids,omitempty"`
+	ConversationID      uint64     `json:"conversation_id"`
+	Seq                 uint64     `json:"seq"`
+	SenderID            uint64     `json:"sender_id"`
+	ClientID            string     `json:"client_id"`
+	Body                string     `json:"body"`
+	CreatedAt           time.Time  `json:"created_at"`
+	Expired             bool       `json:"expired,omitempty"`
+	RetractedAt         *time.Time `json:"retracted_at,omitempty"`
+	AttachmentIDs       []uint64   `json:"attachment_ids,omitempty"`
+	AttachmentRetracted bool       `json:"attachment_retracted,omitempty"`
 }
 
 type OutgoingMessage struct {
@@ -37,7 +38,9 @@ type MessageReceipt struct {
 
 const messageColumns = `m.conversation_id, m.seq, m.sender_id, m.client_id, m.body, m.created_at, m.expired_at IS NOT NULL, m.retracted_at,
 	CASE WHEN m.retracted_at IS NULL AND m.expired_at IS NULL THEN (SELECT GROUP_CONCAT(ma.attachment_id ORDER BY ma.ordinal)
-		FROM message_attachments AS ma WHERE ma.conversation_id = m.conversation_id AND ma.seq = m.seq) END`
+		FROM message_attachments AS ma WHERE ma.conversation_id = m.conversation_id AND ma.seq = m.seq) END,
+	m.retracted_at IS NOT NULL AND EXISTS (SELECT 1 FROM message_attachments AS ma
+		WHERE ma.conversation_id = m.conversation_id AND ma.seq = m.seq)`
 
 func (s *Store) SendMessage(ctx context.Context, session Session, connection *Connection, id uint64, input OutgoingMessage) (MessageReceipt, error) {
 	tx, err := s.beginConversationWrite(ctx, session)
@@ -145,7 +148,7 @@ func scanMessage(row interface{ Scan(...any) error }, hash *[]byte) (Message, er
 	var message Message
 	var attachments sql.NullString
 	fields := []any{&message.ConversationID, &message.Seq, &message.SenderID, &message.ClientID, &message.Body, &message.CreatedAt,
-		&message.Expired, &message.RetractedAt, &attachments}
+		&message.Expired, &message.RetractedAt, &attachments, &message.AttachmentRetracted}
 	if hash != nil {
 		fields = append(fields, hash)
 	}

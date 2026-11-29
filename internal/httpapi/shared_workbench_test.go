@@ -81,21 +81,23 @@ func checkSharedWorkbench(t *testing.T, width int) {
 		t.Fatal(err)
 	}
 	var browser struct {
-		Link               uint64 `json:"link_id"`
-		Channel            uint64 `json:"channel_id"`
-		Seq                uint64 `json:"seq"`
-		Epoch              uint64 `json:"grant_epoch"`
-		RevokeResponse     int64  `json:"revoke_confirmed_ms"`
-		AttachmentSent     int64  `json:"attachment_sent_ms"`
-		SearchSent         int64  `json:"search_sent_ms"`
-		ReconnectSent      int64  `json:"reconnect_sent_ms"`
-		AuthorizationsSeen int    `json:"device_authorizations"`
-		SessionScopes      int    `json:"session_scopes_verified"`
-		SharedRead         uint64 `json:"shared_read_before_phone_sync"`
-		DeviceSync         uint64 `json:"phone_sync_before_reconnect"`
+		Link                uint64 `json:"link_id"`
+		Channel             uint64 `json:"channel_id"`
+		Seq                 uint64 `json:"seq"`
+		Epoch               uint64 `json:"grant_epoch"`
+		RevokeResponse      int64  `json:"revoke_confirmed_ms"`
+		AttachmentSent      int64  `json:"attachment_sent_ms"`
+		SearchSent          int64  `json:"search_sent_ms"`
+		ReconnectSent       int64  `json:"reconnect_sent_ms"`
+		AuthorizationsSeen  int    `json:"device_authorizations"`
+		SessionScopes       int    `json:"session_scopes_verified"`
+		SharedRead          uint64 `json:"shared_read_before_phone_sync"`
+		DeviceSync          uint64 `json:"phone_sync_before_reconnect"`
+		RetractedAttachment uint64 `json:"retracted_attachment_seq"`
 	}
 	if err = json.Unmarshal(output, &browser); err != nil || browser.Link == 0 || browser.Channel == 0 || browser.Seq == 0 ||
-		browser.AuthorizationsSeen != 3 || browser.SessionScopes != 2 || browser.SharedRead != 3 || browser.DeviceSync != 2 {
+		browser.AuthorizationsSeen != 3 || browser.SessionScopes != 2 || browser.SharedRead != 3 || browser.DeviceSync != 2 ||
+		browser.RetractedAttachment != 4 {
 		t.Fatalf("invalid browser evidence: %s, %v", output, err)
 	}
 	db, err := sql.Open("mysql", dsn)

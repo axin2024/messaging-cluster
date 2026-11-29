@@ -159,6 +159,62 @@ async function checkReadPositions() {
   }
 }
 
+async function checkAttachmentRetraction() {
+  const [sender, receiver] = await Promise.all([ordinaryPage(fixture.host_origin), ordinaryPage(fixture.peer_origin)]);
+  const messages = `/v1/conversations/${fixture.read_group}/messages`;
+  const attachmentBody = "有附件的交接消息";
+  const attachmentContent = "Synthetic handoff file";
+  const textBody = "仅文字的交接消息";
+  const row = (page, seq) => page.locator("#messages li").filter({has: page.locator(".message-meta", {hasText: new RegExp(`^#${seq} ·`)})});
+  try {
+    const [, {token}] = await Promise.all([
+      loginOrdinary(sender, fixture.host_tenant, "buyer", "media-sender"),
+      loginOrdinary(receiver, fixture.host_tenant, "receiver", "media-receiver"),
+    ]);
+    for (const page of [sender, receiver]) {
+      await keyboard(page, page.locator("#rooms").getByRole("button", {name: /阅读位置样例/}), "Enter");
+      await page.locator("#connection[data-state=on]").waitFor();
+    }
+    await type(sender, sender.locator("#body"), attachmentBody);
+    await sender.locator("#composer input[type=file]").setInputFiles({
+      name: "handoff.txt", mimeType: "text/plain", buffer: Buffer.from(attachmentContent),
+    });
+    const media = await interact(sender, "POST", messages, 201, () => keyboard(sender, sender.locator("#send"), "Enter"));
+    const {message: {seq, attachment_ids: [attachment]}} = await media.json();
+    await row(receiver, seq).getByText(attachmentBody, {exact: true}).waitFor();
+    await row(receiver, seq).getByRole("button", {name: `下载附件 ${attachment}`}).waitFor();
+    const grantPath = `${fixture.peer_origin}${messages}/${seq}/attachments/${attachment}/grants`;
+    const grant = await receiver.request.post(grantPath, {headers: {Authorization: `Bearer ${token}`}});
+    assert.equal(grant.status(), 201);
+    const download = () => receiver.request.get(`${fixture.host_origin}/v1/attachment-content`, {
+      headers: {Authorization: `Attachment ${downloadToken}`},
+    });
+    const {token: downloadToken} = await grant.json();
+    assert.equal(await (await download()).text(), attachmentContent);
+    await type(sender, sender.locator("#body"), textBody);
+    const text = await interact(sender, "POST", messages, 201, () => keyboard(sender, sender.locator("#send"), "Enter"));
+    const {message: {seq: textSeq}} = await text.json();
+    assert.equal(textSeq, seq + 1);
+    await row(receiver, textSeq).getByText(textBody, {exact: true}).waitFor();
+    for (const target of [seq, textSeq]) {
+      const retract = row(sender, target).getByRole("button", {name: "撤回", exact: true});
+      await interact(sender, "DELETE", `${messages}/${target}`, 200, () => keyboard(sender, retract, "Enter"));
+    }
+    for (const page of [sender, receiver]) {
+      await row(page, seq).getByText("消息及附件已撤回", {exact: true}).waitFor();
+      await row(page, textSeq).getByText("消息已撤回", {exact: true}).waitFor();
+      assert.equal(await row(page, seq).getByRole("button").count(), 0);
+      assert.equal(await row(page, seq).getByText(attachmentBody).count(), 0);
+    }
+    assert.equal((await download()).status(), 404);
+    assert.equal((await receiver.request.post(grantPath, {headers: {Authorization: `Bearer ${token}`}})).status(), 404);
+    await capture(receiver, "attachment-retracted");
+    return seq;
+  } finally {
+    await Promise.all([sender.context().close(), receiver.context().close()]);
+  }
+}
+
 async function adminPage(origin, token) {
   const page = await workbench(origin);
   await keyboard(page, page.locator("#admin-mode"), "Enter");
@@ -208,6 +264,7 @@ async function readAnchor(page) {
 try {
   const sessionScopes = await checkDeviceScopes();
   const offlinePhone = await checkReadPositions();
+  const retractedAttachmentSeq = await checkAttachmentRetraction();
   const [host, peer] = await Promise.all([
     adminPage(fixture.host_origin, fixture.host_admin),
     adminPage(fixture.peer_origin, fixture.peer_admin),
@@ -470,6 +527,7 @@ try {
     search_sent_ms: searchSent, reconnect_sent_ms: reconnectSent, device_authorizations: receipt.device_authorizations.length,
     session_scopes_verified: sessionScopes,
     shared_read_before_phone_sync: offlinePhone.read_seq, phone_sync_before_reconnect: offlinePhone.sync_seq,
+    retracted_attachment_seq: retractedAttachmentSeq,
     offline_sequences: missedSeqs, anchored_sequence: Number(reading[0]), viewport_width: width, retried_sequence: originallyCommitted,
   }));
 } finally {

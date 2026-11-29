@@ -104,6 +104,15 @@ func TestAttachmentAccessAndRetractionAcrossGatewaysOnMySQL(t *testing.T) {
 	f1.check(t, "GET", base+"/sync?after=0", rotated.Token, nil, http.StatusOK, &pageAfter)
 	assertSyncPage(t, pageAfter, 2, false, 1, 2)
 	assertRetractedPlaceholder(t, pageAfter.Items[0], 1)
+	if !pageAfter.Items[0].AttachmentRetracted || pageAfter.Items[1].AttachmentRetracted {
+		t.Fatalf("attachment withdrawal status did not stay with message 1: %+v", pageAfter.Items)
+	}
+	var latePage store.SyncPage
+	f2.check(t, "GET", base+"/sync?after=0", late.Token, nil, http.StatusOK, &latePage)
+	assertSyncPage(t, latePage, 2, false, 2)
+	if latePage.Items[0].AttachmentRetracted {
+		t.Fatalf("attachment withdrawal status leaked to later member: %+v", latePage.Items)
+	}
 	var receipt store.MessageReceipt
 	f1.check(t, "POST", messages, owner.Token, input, http.StatusOK, &receipt)
 	if !receipt.Duplicate {
@@ -113,6 +122,9 @@ func TestAttachmentAccessAndRetractionAcrossGatewaysOnMySQL(t *testing.T) {
 	var lookup store.Message
 	f1.check(t, "GET", messages+"/by-client/first-media", owner.Token, nil, http.StatusOK, &lookup)
 	assertRetractedPlaceholder(t, lookup, 1)
+	if !receipt.Message.AttachmentRetracted || !lookup.AttachmentRetracted {
+		t.Fatalf("send reconciliation lost attachment withdrawal: %+v, %+v", receipt, lookup)
+	}
 	var events page[store.Retraction]
 	f2.check(t, "GET", base+"/retractions", rotated.Token, nil, http.StatusOK, &events)
 	if len(events.Items) != 1 || events.Items[0].ID != retracted.ID || events.NextAfter != retracted.ID {

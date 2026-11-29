@@ -187,7 +187,13 @@ function renderMessages(session, messages) {
     const self = message.sender_id === session.profile.user_id;
     const item = element("li", "", self ? "self" : "");
     item.append(element("div", `#${message.seq} · ${self ? "我" : `用户 ${message.sender_id}`}`, "message-meta"));
-    item.append(element("div", message.retracted_at ? "消息已撤回" : message.expired ? "消息已过期" : message.body, "message-body"));
+    let body = message.body;
+    if (message.retracted_at) {
+      body = message.attachment_retracted ? "消息及附件已撤回" : "消息已撤回";
+    } else if (message.expired) {
+      body = "消息已过期";
+    }
+    item.append(element("div", body, "message-body"));
     const actions = element("div", "", "message-actions");
     for (const id of message.attachment_ids || []) {
       const button = element("button", `下载附件 ${id}`);
