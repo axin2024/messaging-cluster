@@ -58,8 +58,8 @@
             <button type="button" id="timeline-more" hidden>加载更多消息</button>
             <section id="thread" class="thread" aria-label="讨论线程" hidden>
               <div class="bar"><h3 id="thread-title"></h3><button type="button" id="thread-close">返回频道</button></div>
-              <ol id="thread-messages" class="timeline"></ol>
-              <button type="button" id="thread-more" hidden>加载更多回复</button>
+              <ol id="thread-messages" class="timeline" aria-label="讨论中的消息和回复" tabindex="0"></ol>
+              <div class="actions"><button type="button" id="thread-unread" hidden>定位首条未读</button><button type="button" id="thread-mark-read" hidden>标记已加载回复为已读</button><button type="button" id="thread-more" hidden>加载更多回复</button></div>
             </section>
             <section id="pending-send" class="pending-send" aria-label="待确认的消息" hidden>
               <div class="bar"><strong id="pending-send-state" role="status"></strong><div class="actions"><button type="button" id="send-retry" hidden>重试发送</button><button type="button" id="send-discard" hidden>关闭发送记录</button></div></div>
@@ -69,7 +69,7 @@
               <div class="bar"><label for="message-body" id="compose-title">新消息</label><button type="button" id="clear-reference" hidden>取消引用</button></div>
               <textarea id="message-body" name="body" rows="3" maxlength="4000" placeholder="输入消息或添加附件"></textarea>
               <p id="message-audience" class="muted"></p>
-              <details id="mention-controls"><summary>选择提醒对象</summary><div class="inline section-title"><label class="grow">组织范围<select name="mention_side"><option value="own">本组织</option><option value="partner">合作组织</option></select></label><label class="grow">筛选职责<input name="mention_role" maxlength="64" placeholder="如 dispatch"></label><button type="button" id="preview-mentions">预览对象</button></div><div id="mention-candidates" class="list"></div></details>
+              <details id="mention-controls"><summary>选择提醒对象</summary><div class="inline section-title"><label class="grow">组织范围<select name="mention_side"><option value="own">本组织</option><option value="partner">合作组织</option></select></label><label class="grow">筛选职责<input name="mention_role" maxlength="64" placeholder="如 dispatch"></label><button type="button" id="preview-mentions">预览对象</button></div><p id="mention-scope" class="muted" role="status"></p><div id="mention-candidates" class="list"></div></details>
               <div class="inline"><label class="grow">附件<input type="file" name="files" multiple></label><button type="submit" class="primary">发送</button></div>
             </form>
           </div>

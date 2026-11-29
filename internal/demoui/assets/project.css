@@ -85,6 +85,8 @@ summary { font-weight: 650; cursor: pointer; }
 .compose, .thread { display: grid; gap: .5rem; padding: .8rem 0 0; margin-top: .85rem; border-top: 1px solid var(--border); }
 .thread { padding: .7rem; background: #f1f5fa; border: 1px solid var(--border); border-radius: .5rem; }
 .thread .timeline { max-height: 28vh; }
+.thread-delivered { display: inline-block; margin-inline-start: .5rem; color: var(--accent); }
+.thread-withdrawn { color: var(--muted); }
 .proof { border-inline-start: .2rem solid var(--accent); margin: .6rem 0; padding: .5rem .65rem; background: #f1f5fa; overflow-wrap: anywhere; }
 .proof code, .audit code { font: .82rem/1.5 ui-monospace, Consolas, monospace; }
 .invite-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .65rem; }

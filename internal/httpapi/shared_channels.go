@@ -161,7 +161,8 @@ func (s *Server) sharedTimeline(w http.ResponseWriter, r *http.Request) {
 		problem(w, 422, "invalid_shared_page")
 		return
 	}
-	page, err := s.store.SharedTimeline(r.Context(), session, channel, thread, r.URL.Query().Get("cursor"), limit)
+	page, err := s.store.SharedTimeline(r.Context(), session, channel, thread, r.URL.Query().Get("cursor"), limit,
+		r.URL.Query().Get("withdrawals") == "1")
 	if err != nil {
 		s.fail(w, r, err)
 		return

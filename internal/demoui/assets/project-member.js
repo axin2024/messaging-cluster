@@ -3,8 +3,9 @@ import { $, action, displayDate, element, feedback, form, identifier, json, key,
 const member = { token: "", session: null, links: [], project: null, channels: [], channel: null, thread: null, quote: null };
 const drafts = new Map();
 const pendingSends = new Map();
+const threadRead = new Map();
 let timeline = newTimeline();
-let threadCursor = "";
+let threadView = newTimeline();
 let searchCursor = "";
 let searchQuery = "";
 let searchPolicy = null;
@@ -38,7 +39,7 @@ function restoreDraft() {
 function discardChannelDrafts(channel) {
   if (!channel) return;
   const prefix = `${channel.channel_id}/`;
-  for (const data of [drafts, pendingSends]) {
+  for (const data of [drafts, pendingSends, threadRead]) {
     for (const key of data.keys()) if (key.startsWith(prefix)) data.delete(key);
   }
 }
@@ -55,10 +56,11 @@ function resetSearch() {
 function resetThread(restore = false) {
   member.thread = null;
   member.quote = null;
-  threadCursor = "";
+  threadView = newTimeline();
   $("thread").hidden = true;
   $("thread-messages").replaceChildren();
-  $("mention-candidates").replaceChildren();
+  for (const id of ["thread-unread", "thread-mark-read", "thread-more"]) $(id).hidden = true;
+  clearMentionPreview();
   $("clear-reference").hidden = true;
   $("compose-title").textContent = "新消息";
   if (restore) {
@@ -66,6 +68,11 @@ function resetThread(restore = false) {
     restoreDraft();
   }
   renderPendingSend();
+}
+
+function clearMentionPreview() {
+  $("mention-scope").textContent = "";
+  $("mention-candidates").replaceChildren();
 }
 
 function resetChannel() {
@@ -129,6 +136,7 @@ async function access(operation) {
       if (error.status === 401) {
         drafts.clear();
         pendingSends.clear();
+        threadRead.clear();
       } else {
         for (const previous of member.channels) discardChannelDrafts(previous);
       }
@@ -260,6 +268,11 @@ function renderChannelScope() {
 function messageNode(item, thread = false) {
   const node = element("li", "");
   node.dataset.seq = item.seq;
+  if (item.withdrawn) {
+    node.classList.add("thread-withdrawn");
+    node.append(element("small", `#${item.seq} · 已撤回`));
+    return node;
+  }
   const external = item.sender_tenant !== member.session.tenant_id;
   const own = member.project.my_side;
   const sender = external ? (own === "host" ? "peer" : "host") : own;
@@ -269,6 +282,11 @@ function messageNode(item, thread = false) {
   );
   if (item.root_seq) node.append(element("small", ` · 回复 #${item.root_seq}`));
   if (item.quote_seq) node.append(element("small", ` · 引用 #${item.quote_seq}`));
+  if (thread) {
+    const status = element("small", "已送达", "thread-delivered");
+    status.title = "已写入共享频道，授权成员可见";
+    node.append(status);
+  }
   node.append(element("p", item.body));
   const actions = element("div", "", "actions");
   if (!thread) actions.append(rowButton("打开讨论", undefined, () => openThread(item.root_seq || item.seq)));
@@ -349,6 +367,8 @@ async function loadTimeline(append = false, through = 0) {
   }
   if (state.epoch !== null && state.epoch !== epoch) {
     state.pendingAfter = null;
+    const prefix = `${channel.channel_id}/`;
+    for (const key of threadRead.keys()) if (key.startsWith(prefix)) threadRead.delete(key);
     resetSearch();
     resetThread(true);
   }
@@ -382,16 +402,43 @@ async function openThread(root) {
   await loadThread();
 }
 
+function renderThread() {
+  const after = threadRead.get(draftKey()) || 0;
+  const items = threadView.items;
+  const unread = items.find((item) => item.root_seq && item.seq > after && !item.withdrawn
+    && (item.sender_tenant !== member.session.tenant_id || item.sender_user !== member.session.user_id));
+  const nodes = [];
+  for (const item of items) {
+    if (item === unread) nodes.push(element("li", "以下为未读回复", "timeline-divider new-boundary"));
+    nodes.push(messageNode(item, true));
+  }
+  $("thread-messages").replaceChildren(...nodes);
+  $("thread-unread").hidden = !unread;
+  $("thread-mark-read").hidden = !unread;
+  if (unread) $("thread-unread").dataset.seq = unread.seq;
+}
+
 async function loadThread(append = false) {
   const { channel, thread } = member;
   if (!channel || !thread) return;
-  const cursor = append ? `?cursor=${encodeURIComponent(threadCursor)}` : "";
-  const page = await access((token) => json(token, `/v1/shared-channels/${channel.channel_id}/threads/${thread}${cursor}`));
-  if (member.channel !== channel || member.thread !== thread) return;
-  if (!append) $("thread-messages").replaceChildren();
-  $("thread-messages").append(...page.items.map((item) => messageNode(item, true)));
-  threadCursor = page.cursor;
+  const state = threadView;
+  const job = ++state.request;
+  const horizon = Math.max(state.items.at(-1)?.seq || 0, threadRead.get(draftKey()) || 0);
+  const items = append ? [...state.items] : [];
+  let cursor = append ? state.cursor : "";
+  let page;
+  do {
+    const query = new URLSearchParams({ withdrawals: "1" });
+    if (cursor) query.set("cursor", cursor);
+    page = await access((token) => json(token, `/v1/shared-channels/${channel.channel_id}/threads/${thread}?${query}`));
+    if (threadView !== state || state.request !== job) return;
+    items.push(...page.items);
+    cursor = page.cursor;
+  } while (!append && page.has_more && page.items.at(-1)?.seq <= horizon);
+  state.items = items;
+  state.cursor = cursor;
   $("thread-more").hidden = !page.has_more;
+  renderThread();
 }
 
 async function search(append = false) {
@@ -460,13 +507,16 @@ async function downloadFile(seq, file) {
 
 async function previewMentions() {
   const { channel, thread } = member;
-  const side = $("compose").elements.mention_side.value;
+  const { mention_side, mention_role } = $("compose").elements;
+  const side = mention_side.value;
   const query = new URLSearchParams({ side });
-  const role = $("compose").elements.mention_role.value.trim();
+  const role = mention_role.value.trim();
   if (role) query.set("duty_role", role);
   if (thread) query.set("root_seq", thread);
   const { items } = await access((token) => json(token, `${channelEndpoint(channel)}/mention-candidates?${query}`));
-  if (member.channel !== channel || member.thread !== thread) return;
+  if (member.channel !== channel || member.thread !== thread || mention_side.value !== side || mention_role.value.trim() !== role) return;
+  const mySide = member.project.my_side;
+  $("mention-scope").textContent = organization(side === "own" ? mySide : (mySide === "host" ? "peer" : "host"));
   list($("mention-candidates"), items.map((candidate) => {
     const check = element("input", "");
     check.type = "checkbox";
@@ -538,7 +588,7 @@ async function sendPending(pending) {
   if (member.channel?.channel_id !== channel.channel_id) return;
   if (member.thread === thread && $("message-body").value === input.body) {
     $("compose").reset();
-    $("mention-candidates").replaceChildren();
+    clearMentionPreview();
     member.quote = null;
     updateComposer();
   }
@@ -563,6 +613,7 @@ action($("member-logout"), () => {
   member.links = [];
   drafts.clear();
   pendingSends.clear();
+  threadRead.clear();
   resetProject();
   renderMemberLinks();
   $("member-workspace").hidden = true;
@@ -572,11 +623,15 @@ action($("member-refresh"), () => refreshProjects(true));
 action($("member-list-back"), () => showPane("list", $("member-channels").querySelector('[aria-current="true"]')));
 action($("channel-details-open"), () => showPane("details", $("member-details-title")));
 action($("channel-details-close"), () => showPane("messages", $("channel-details-open")));
-action($("timeline-refresh"), () => timelineNeedsReconnect ? refreshProjects(true) : loadTimeline());
+action($("timeline-refresh"), async () => {
+  if (timelineNeedsReconnect) return refreshProjects(true);
+  await loadTimeline();
+  await loadThread();
+});
 action($("mentions-refresh"), loadMentions);
 action($("preview-mentions"), previewMentions);
-$("compose").elements.mention_side.addEventListener("change", () => $("mention-candidates").replaceChildren());
-$("compose").elements.mention_role.addEventListener("input", () => $("mention-candidates").replaceChildren());
+$("compose").elements.mention_side.addEventListener("change", clearMentionPreview);
+$("compose").elements.mention_role.addEventListener("input", clearMentionPreview);
 action($("timeline-more"), () => loadTimeline(true));
 action($("timeline-latest"), () => {
   timeline.pendingAfter = null;
@@ -585,6 +640,18 @@ action($("timeline-latest"), () => {
 });
 action($("thread-close"), () => resetThread(true));
 action($("thread-more"), () => loadThread(true));
+action($("thread-unread"), () => {
+  const item = $("thread-messages").querySelector(`[data-seq="${$("thread-unread").dataset.seq}"]`);
+  if (!item) return;
+  item.tabIndex = -1;
+  item.focus({ preventScroll: true });
+  item.scrollIntoView({ block: "nearest" });
+});
+action($("thread-mark-read"), () => {
+  threadRead.set(draftKey(), threadView.items.at(-1).seq);
+  renderThread();
+  $("thread-messages").focus();
+});
 action($("clear-reference"), () => { member.quote = null; updateComposer(); });
 action($("search-more"), () => search(true));
 action($("send-retry"), () => sendPending(pendingSends.get(draftKey())));

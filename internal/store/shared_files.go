@@ -36,12 +36,18 @@ func loadSharedFiles(ctx context.Context, tx *sql.Tx, channel uint64, items []Sh
 	args[0] = channel
 	positions := make(map[uint64]int, len(items))
 	for i, item := range items {
+		if item.Withdrawn {
+			continue
+		}
 		args = append(args, item.Seq)
 		positions[item.Seq] = i
 	}
+	if len(positions) == 0 {
+		return nil
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT f.seq,a.id,a.filename,a.content_type,a.byte_size,a.content_digest,a.created_at,a.ready_at
 		FROM shared_message_files f JOIN attachments a ON a.id=f.attachment_id AND a.tenant_id=f.tenant_id AND a.app_id=f.app_id
-		WHERE f.channel_id=? AND f.seq IN (?`+strings.Repeat(",?", len(items)-1)+`) ORDER BY f.seq,f.ordinal`, args...)
+		WHERE f.channel_id=? AND f.seq IN (?`+strings.Repeat(",?", len(positions)-1)+`) ORDER BY f.seq,f.ordinal`, args...)
 	if err != nil {
 		return err
 	}

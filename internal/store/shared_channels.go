@@ -159,6 +159,7 @@ type SharedMessage struct {
 	Quote        *uint64      `json:"quote_seq,omitempty"`
 	CreatedAt    time.Time    `json:"created_at"`
 	Attachments  []Attachment `json:"attachments,omitempty"`
+	Withdrawn    bool         `json:"withdrawn,omitempty"`
 }
 
 func liveSharedMessage(alias string) string {
@@ -166,7 +167,11 @@ func liveSharedMessage(alias string) string {
 }
 
 func visibleSharedMessage(floor string) string {
-	return liveSharedMessage("m") + ` AND m.project_seq>=` + floor + ` AND (m.root_seq IS NULL OR EXISTS (
+	return liveSharedMessage("m") + ` AND ` + scopedSharedMessage(floor)
+}
+
+func scopedSharedMessage(floor string) string {
+	return `m.project_seq>=` + floor + ` AND (m.root_seq IS NULL OR EXISTS (
 	SELECT 1 FROM shared_messages root WHERE root.channel_id=m.channel_id AND root.seq=m.root_seq AND ` +
 		liveSharedMessage("root") + ` AND root.project_seq>=` + floor + `))`
 }

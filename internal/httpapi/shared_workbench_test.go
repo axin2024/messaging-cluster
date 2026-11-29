@@ -120,11 +120,21 @@ func checkSharedWorkbench(t *testing.T, width int) {
 		ClosureEpoch        uint64 `json:"closure_epoch"`
 		ArchiveDigest       string `json:"archive_digest"`
 		RefreshedChannel    uint64 `json:"refreshed_channel"`
+		Thread              struct {
+			Root        uint64 `json:"root"`
+			Delivered   uint64 `json:"delivered"`
+			FirstUnread uint64 `json:"first_unread"`
+			Withdrawn   uint64 `json:"withdrawn"`
+			Audience    string `json:"audience"`
+		} `json:"shared_thread"`
 	}
 	if err = json.Unmarshal(output, &browser); err != nil || browser.Link == 0 || browser.Channel == 0 || browser.Seq == 0 ||
 		browser.AuthorizationsSeen != 3 || browser.SessionScopes != 2 || browser.SharedRead != 3 || browser.DeviceSync != 2 ||
 		browser.RetractedAttachment != 4 || !browser.InboxOverview ||
-		browser.ClosureEpoch < 2 || len(browser.ArchiveDigest) != 64 || browser.RefreshedChannel == 0 {
+		browser.ClosureEpoch < 2 || len(browser.ArchiveDigest) != 64 || browser.RefreshedChannel == 0 ||
+		browser.Thread.Root != browser.Seq || browser.Thread.Delivered <= browser.Thread.Root ||
+		browser.Thread.FirstUnread <= browser.Thread.Delivered || browser.Thread.Withdrawn <= browser.Thread.FirstUnread ||
+		browser.Thread.Audience != "partner" {
 		t.Fatalf("invalid browser evidence: %s, %v", output, err)
 	}
 	db, err := sql.Open("mysql", dsn)

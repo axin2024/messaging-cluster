@@ -55,7 +55,7 @@ func writeSharedPosition(codec cipher.AEAD, origin []byte, position uint64) stri
 	return base64.RawURLEncoding.EncodeToString(codec.Seal(nil, nil, binary.BigEndian.AppendUint64(nil, position), origin))
 }
 
-func (s *Store) SharedTimeline(ctx context.Context, session Session, channel, thread uint64, token string, limit int) (SharedPage, error) {
+func (s *Store) SharedTimeline(ctx context.Context, session Session, channel, thread uint64, token string, limit int, withdrawals bool) (SharedPage, error) {
 	var page SharedPage
 	tx, err := s.beginConversationWrite(ctx, session)
 	if err != nil {
@@ -76,16 +76,26 @@ func (s *Store) SharedTimeline(ctx context.Context, session Session, channel, th
 		return page, err
 	}
 	origin := sharedCursorScope(session, a, thread)
+	withdrawals = withdrawals && thread != 0
+	if withdrawals {
+		origin = append(origin, 1)
+	}
 	after, err := readSharedPosition(codec, origin, token)
 	if err != nil {
 		return page, err
 	}
-	query := `SELECT m.seq,m.sender_tenant,m.sender_user,m.body,m.root_seq,
-		IF(` + liveSharedMessage("q") + ` AND q.project_seq>=? AND (q.root_seq IS NULL OR
-		(` + liveSharedMessage("qr") + ` AND qr.project_seq>=?)),m.quote_seq,NULL),m.created_at
+	visibility := visibleSharedMessage("?")
+	if withdrawals {
+		visibility = `(m.retained_until IS NULL OR m.retained_until>UTC_TIMESTAMP(6)) AND ` + scopedSharedMessage("?") + `
+			AND (m.hidden_at IS NULL OR EXISTS (SELECT 1 FROM shared_message_hides h WHERE h.channel_id=m.channel_id AND h.seq=m.seq))`
+	}
+	query := `SELECT m.seq,IF(m.hidden_at IS NULL,m.sender_tenant,0),IF(m.hidden_at IS NULL,m.sender_user,0),
+		IF(m.hidden_at IS NULL,m.body,''),m.root_seq,
+		IF(m.hidden_at IS NULL AND ` + liveSharedMessage("q") + ` AND q.project_seq>=? AND (q.root_seq IS NULL OR
+		(` + liveSharedMessage("qr") + ` AND qr.project_seq>=?)),m.quote_seq,NULL),m.created_at,m.hidden_at IS NOT NULL
 		FROM shared_messages m LEFT JOIN shared_messages q ON q.channel_id=m.channel_id AND q.seq=m.quote_seq
 		LEFT JOIN shared_messages qr ON qr.channel_id=q.channel_id AND qr.seq=q.root_seq
-		WHERE m.channel_id=? AND m.seq>? AND ` + visibleSharedMessage("?")
+		WHERE m.channel_id=? AND m.seq>? AND ` + visibility
 	args := []any{a.floor, a.floor, channel, after, a.floor, a.floor}
 	if thread != 0 {
 		query += " AND (m.seq=? OR m.root_seq=?)"
@@ -103,7 +113,7 @@ func (s *Store) SharedTimeline(ctx context.Context, session Session, channel, th
 			break
 		}
 		var m SharedMessage
-		if err = rows.Scan(&m.Seq, &m.SenderTenant, &m.SenderUser, &m.Body, &m.Root, &m.Quote, &m.CreatedAt); err != nil {
+		if err = rows.Scan(&m.Seq, &m.SenderTenant, &m.SenderUser, &m.Body, &m.Root, &m.Quote, &m.CreatedAt, &m.Withdrawn); err != nil {
 			return SharedPage{}, err
 		}
 		page.Items = append(page.Items, m)

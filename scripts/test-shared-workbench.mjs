@@ -352,6 +352,114 @@ async function sendText(page, path, text) {
   return (await response.json()).seq;
 }
 
+async function checkSharedThread(buyer, supplier, messagePath, root, linkID, channelID) {
+  const channelPath = `/v1/shared-channels/${channelID}`;
+  const threadPath = `${channelPath}/threads/${root}`;
+  const row = (page, seq) => page.locator(`#thread-messages [data-seq="${seq}"]`);
+  const open = (page) => keyboard(page, page.locator(`#timeline [data-seq="${root}"]`).getByRole("button", {name: "打开讨论"}), "Enter");
+  await buyer.route(url => url.pathname === threadPath, route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "2");
+    return route.continue({url: url.href});
+  });
+  await open(buyer);
+  await row(buyer, root).getByText("已送达", {exact: true}).waitFor();
+  await buyer.locator("#mention-controls summary").click();
+  await buyer.locator("#compose [name=mention_side]").selectOption("partner");
+  const preview = await interact(buyer, "GET", `${channelPath}/mention-candidates`, 200,
+    () => keyboard(buyer, buyer.locator("#preview-mentions"), "Enter"));
+  const scope = new URL(preview.url()).searchParams;
+  assert.equal(scope.get("side"), "partner");
+  assert.equal(scope.get("root_seq"), String(root));
+  assert.deepEqual((await preview.json()).items.map(item => item.user_id), [fixture.peer_user]);
+  await buyer.locator("#mention-scope").getByText(`${fixture.peer_tenant}/dispatch`, {exact: true}).waitFor();
+  await buyer.locator(`#mention-candidates [value="${fixture.peer_user}"]`).check();
+  const text = "请合作方在同一主题内确认交付";
+  const release = Promise.withResolvers();
+  const matchesMessage = url => url.pathname === messagePath;
+  const pauseSend = async route => {
+    if (route.request().method() === "POST") await release.promise;
+    await route.continue();
+  };
+  await buyer.route(matchesMessage, pauseSend);
+  let delivered;
+  try {
+    await buyer.locator("#message-body").fill(text);
+    const sent = responseFor(buyer, "POST", messagePath);
+    await buyer.locator("#compose button[type=submit]").click();
+    await buyer.locator("#pending-send-state").getByText(/正在发送/).waitFor();
+    assert.equal(await buyer.locator("#thread-messages").getByText(text, {exact: true}).count(), 0);
+    await capture(buyer, "shared-thread-pending");
+    release.resolve();
+    const response = await sent;
+    assert.equal(response.status(), 201);
+    const payload = response.request().postDataJSON();
+    assert.equal(payload.root_seq, root);
+    assert.deepEqual(payload.mention_users, [fixture.peer_user]);
+    delivered = (await response.json()).seq;
+  } finally {
+    release.resolve();
+    await buyer.unroute(matchesMessage, pauseSend);
+  }
+  await row(buyer, delivered).getByText("已送达", {exact: true}).waitFor();
+  await buyer.locator("#pending-send").waitFor({state: "hidden"});
+  await open(supplier);
+  await row(supplier, delivered).getByText(text, {exact: true}).waitFor();
+  const first = await sendText(supplier, messagePath, "已确认交付时间");
+  await row(supplier, first).getByText("已送达", {exact: true}).waitFor();
+  await row(supplier, first).getByRole("button", {name: "引用", exact: true}).click();
+  const withdrawn = await sendText(supplier, messagePath, "需要撤回的内部复核回复");
+  await row(supplier, withdrawn).getByText(`· 引用 #${first}`, {exact: true}).waitFor();
+  await supplier.locator("#thread-close").click();
+  const [continuation] = await Promise.all([
+    buyer.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === threadPath && url.searchParams.has("cursor");
+    }),
+    keyboard(buyer, buyer.locator("#timeline-refresh"), "Enter"),
+  ]);
+  assert.equal(continuation.status(), 200);
+  const cursorQuery = new URL(continuation.url()).searchParams;
+  assert.equal(cursorQuery.get("withdrawals"), "1");
+  assert.ok(cursorQuery.get("cursor"));
+  assert.deepEqual((await continuation.json()).items.map(item => item.seq), [first, withdrawn]);
+  await keyboard(buyer, buyer.locator("#thread-unread"), "Enter");
+  assert.equal(await row(buyer, first).evaluate(node => document.activeElement === node), true);
+  await buyer.locator("#thread-messages").getByText("以下为未读回复", {exact: true}).waitFor();
+  await capture(buyer, "shared-thread-unread");
+  await keyboard(buyer, buyer.locator("#thread-mark-read"), "Enter");
+  await buyer.locator("#thread-unread").waitFor({state: "hidden"});
+
+  const withdrawalPath = `/v1/admin/partner-links/${linkID}/channels/${channelID}/messages/${withdrawn}`;
+  const memberHeaders = {Authorization: `Bearer ${fixture.read_sender}`};
+  const request = (page, path, token) =>
+    page.request.delete(new URL(path, page.url()).href, {headers: {Authorization: `Bearer ${token}`}});
+  assert.equal((await request(buyer, withdrawalPath, fixture.host_admin)).status(), 404);
+  assert.equal((await request(supplier, withdrawalPath, fixture.peer_admin)).status(), 204);
+  await buyer.locator("#timeline-refresh").click();
+  await row(buyer, withdrawn).getByText(`#${withdrawn} · 已撤回`, {exact: true}).waitFor();
+  assert.equal(await row(buyer, withdrawn).getByRole("button").count(), 0);
+  assert.equal(await buyer.getByText("需要撤回的内部复核回复", {exact: true}).count(), 0);
+  await buyer.locator("#thread-unread").waitFor({state: "hidden"});
+  assert.equal(await buyer.evaluate(() => document.documentElement.scrollWidth), width);
+  await capture(buyer, "shared-thread-withdrawn");
+
+  const getThread = (query = "") => buyer.request.get(new URL(threadPath + query, buyer.url()).href, {headers: memberHeaders});
+  const old = await getThread();
+  assert.equal(old.status(), 200);
+  assert.deepEqual((await old.json()).items.map(item => item.seq), [root, delivered, first]);
+  const visible = await getThread("?withdrawals=1");
+  assert.equal(visible.status(), 200);
+  const {items, cursor} = await visible.json();
+  const tombstone = items.at(-1);
+  assert.deepEqual(tombstone, {seq: withdrawn, sender_tenant: 0, sender_user: 0,
+    body: "", root_seq: root, created_at: tombstone.created_at, withdrawn: true});
+  const invalid = await getThread(`?cursor=${encodeURIComponent(cursor)}`);
+  assert.equal(invalid.status(), 409);
+  await buyer.locator("#thread-close").click();
+  return {root, delivered, first_unread: first, withdrawn, audience: scope.get("side")};
+}
+
 async function readAnchor(page) {
   return page.locator("#timeline").evaluate((timeline) => {
     const top = timeline.getBoundingClientRect().top;
@@ -676,6 +784,7 @@ try {
   await buyer.locator("#timeline").getByText(retryText, { exact: true }).waitFor();
   assert.equal(await buyer.locator("#timeline").getByText(retryText, { exact: true }).count(), 1);
 
+  const thread = await checkSharedThread(buyer, file, messagePath, seq, linkID, channelID);
   await reconnect.context().setOffline(true);
   await fields(search, "#search", { q: "procurement" });
   const searchPath = `/v1/partner-links/${linkID}/search`;
@@ -758,7 +867,7 @@ try {
     session_scopes_verified: sessionScopes,
     shared_read_before_phone_sync: offlinePhone.read_seq, phone_sync_before_reconnect: offlinePhone.sync_seq,
     retracted_attachment_seq: retractedAttachmentSeq,
-    inbox_overview_verified: inboxOverview,
+    inbox_overview_verified: inboxOverview, shared_thread: thread,
     offline_sequences: missedSeqs, anchored_sequence: Number(reading[0]), viewport_width: width, retried_sequence: originallyCommitted,
     ...handover,
   }));
