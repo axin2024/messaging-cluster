@@ -176,6 +176,19 @@
               <div id="grant-proof" class="proof" hidden></div>
             </details>
             <details open><summary>退出与归档</summary>
+              <section id="closure-preview" class="proof" aria-labelledby="closure-title" tabindex="-1" hidden>
+                <h3 id="closure-title">关闭影响</h3>
+                <p id="closure-materials"></p>
+                <p id="closure-archive"></p>
+                <h4>当前组织的受影响频道</h4>
+                <ul id="closure-channels" class="audit"></ul>
+                <div class="actions">
+                  <button type="button" id="closure-more" hidden>继续查看频道</button>
+                  <button type="button" id="closure-confirm" class="danger" hidden>确认关闭合作</button>
+                  <button type="button" id="closure-cancel">取消</button>
+                </div>
+              </section>
+              <p id="closure-receipt" class="proof" tabindex="-1" hidden></p>
               <div class="inline section-title"><button type="button" id="preview-export">预览本组织归档</button><button type="button" id="request-export" hidden>申请归档</button><button type="button" id="refresh-export" hidden>刷新回执</button><button type="button" id="download-export" hidden>下载归档</button><button type="button" id="export-next" hidden>申请下一段</button><button type="button" id="retry-export" hidden>重试</button></div>
               <p id="export-preview" class="muted" hidden></p>
               <div id="export-proof" class="proof" hidden></div>

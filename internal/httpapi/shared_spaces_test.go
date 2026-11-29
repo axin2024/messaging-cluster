@@ -434,10 +434,35 @@ func TestSharedInvitationsOnMySQL(t *testing.T) {
 	if resumed.State != "active" || resumed.HostFrozen || resumed.PeerFrozen {
 		t.Fatalf("both sides resumed: %+v", resumed)
 	}
-	state := map[string]any{"grant_epoch": resumed.Epoch, "state": "closed"}
+	previewPath := fmt.Sprintf("/v1/admin/partner-links/%d/closure-preview", first.ID)
+	f.check(t, "GET", previewPath, outside, nil, 404, nil)
+	var hostPreview, peerPreview store.PartnerClosurePreview
+	f.check(t, "GET", previewPath, host, nil, 200, &hostPreview)
+	other.check(t, "GET", previewPath, peer, nil, 200, &peerPreview)
+	if hostPreview.Epoch != resumed.Epoch || !hostPreview.ArchiveAvailable || !hostPreview.OnlineRead ||
+		len(hostPreview.Channels) != 2 || hostPreview.Channels[1].ID != private.ID || hostPreview.ChannelRevision != private.ID ||
+		len(peerPreview.Channels) != 1 || peerPreview.Channels[0].ID != shared.ID || peerPreview.ChannelRevision != shared.ID {
+		t.Fatalf("closure preview leaked or omitted channels: host=%+v peer=%+v", hostPreview, peerPreview)
+	}
+	var added store.SharedChannel
+	f.check(t, "POST", channelPath, host, map[string]string{
+		"key": "new-shared", "title": "New shared channel", "audience": "shared", "history_from": "join",
+	}, 201, &added)
+	state := map[string]any{"grant_epoch": resumed.Epoch, "state": "closed", "channel_revision": peerPreview.ChannelRevision}
 	f.check(t, "PUT", statePath, outside, state, 404, nil)
-	f.check(t, "PUT", statePath, peer, state, 200, nil)
-	f.check(t, "PUT", statePath, peer, state, 200, nil)
+	f.check(t, "PUT", statePath, peer, state, 409, nil)
+	other.check(t, "GET", fmt.Sprintf("%s?after=%d", previewPath, shared.ID), peer, nil, 200, &peerPreview)
+	if len(peerPreview.Channels) != 1 || peerPreview.Channels[0].ID != added.ID || peerPreview.ChannelRevision != added.ID {
+		t.Fatalf("updated scoped closure preview missing channel: %+v", peerPreview)
+	}
+	state["channel_revision"] = peerPreview.ChannelRevision
+	var closed, repeatedClose store.PartnerState
+	f.check(t, "PUT", statePath, peer, state, 200, &closed)
+	other.check(t, "PUT", statePath, peer, state, 200, &repeatedClose)
+	if closed != repeatedClose || closed.State != "closed" || closed.ClosureEpoch != resumed.Epoch+1 {
+		t.Fatalf("invalid closure receipt or replay: %+v %+v", closed, repeatedClose)
+	}
+	other.check(t, "GET", previewPath, peer, nil, 409, nil)
 	f.check(t, "PUT", statePath, host, map[string]any{"grant_epoch": 2, "state": "active"}, 409, nil)
 	other.check(t, "GET", sharedPath, owner.Token, nil, 404, nil)
 	auditPath := fmt.Sprintf("/v1/admin/partner-links/%d/audit", first.ID)

@@ -1,6 +1,6 @@
 import { $, absoluteDate, action, displayDate, element, feedback, form, identifier, json, key, list, localDate, request, rowButton, saveResponse } from "./project-common.js";
 
-const admin = { token: "", links: [], spaces: [], project: null, archive: null, preview: null };
+const admin = { token: "", links: [], spaces: [], project: null, archive: null, preview: null, closure: null };
 let adminSession = 0;
 const states = { active: "有效", frozen: "冻结", closed: "已关闭", pending: "待签认", expired: "已到期" };
 const archiveStates = { queued: "待生成", ready: "已生成", failed: "生成失败", invalidated: "凭证已失效", expired: "已到期" };
@@ -132,12 +132,15 @@ async function refreshAdmin(selected = admin.project?.link_id) {
     admin.project = null;
     admin.archive = null;
     admin.preview = null;
+    admin.closure = null;
+    renderClosure();
     renderAdminLinks();
     $("admin-project").hidden = true;
   }
 }
 
 async function selectProject(project) {
+  if (admin.project?.link_id !== project.link_id || admin.project.grant_epoch !== project.grant_epoch) admin.closure = null;
   if (admin.project?.link_id !== project.link_id) {
     admin.archive = null;
     admin.preview = null;
@@ -164,6 +167,10 @@ function renderProjectState() {
   if ($("preview-export").disabled || admin.preview?.epoch !== project.grant_epoch) admin.preview = null;
   renderExportPreview();
   renderChannelPreview();
+  renderClosure();
+  const receipt = $("closure-receipt");
+  receipt.hidden = !project.closure_epoch;
+  receipt.textContent = project.closure_epoch ? `关闭回执 · 合作 #${project.link_id} · 关闭代际 ${project.closure_epoch}` : "";
   $("change-grant").elements.expiry.value ||= localDate(project.expires_at);
   const buttons = $("state-actions");
   buttons.replaceChildren();
@@ -171,17 +178,64 @@ function renderProjectState() {
   const ownFrozen = project.my_side === "host" ? project.host_frozen : project.peer_frozen;
   if (!project.expired) buttons.append(rowButton(ownFrozen ? "解除本方冻结" : "冻结合作", undefined,
     () => changeState(project, ownFrozen ? "active" : "frozen")));
-  const close = rowButton("关闭合作", undefined, async () => {
-    if (window.confirm("确认关闭合作关系？双方将失去在线读取权限。")) await changeState(project, "closed");
-  });
+  const close = rowButton("预览关闭影响", undefined, () => previewClosure());
+  close.id = "open-closure-preview";
+  close.setAttribute("aria-controls", "closure-preview");
   close.classList.add("danger");
   buttons.append(close);
 }
 
-async function changeState(project, state) {
-  const receipt = await json(admin.token, `${endpoint(project)}/state`, "PUT", { state, grant_epoch: project.grant_epoch });
+function renderClosure() {
+  const preview = admin.closure;
+  $("closure-preview").hidden = !preview;
+  $("closure-channels").replaceChildren(...(preview?.channels.map(channel =>
+    element("li", `${channel.title} · ${channel.audience === "host" ? "主持方内部" : "两组织共享"} · #${channel.channel_id}`)) || []));
+  if (!preview) {
+    $("closure-materials").textContent = "";
+    $("closure-archive").textContent = "";
+    return;
+  }
+  if (!preview.channels.length) $("closure-channels").append(element("li", "当前组织没有受影响频道。"));
+  $("closure-materials").textContent = preview.online_read
+    ? "关闭后无法在线读取频道消息、线程、搜索结果和附件。"
+    : "合作已到期，当前无法在线读取频道消息、线程、搜索结果和附件。";
+  $("closure-archive").textContent = preview.archive_available
+    ? "关闭前可申请并下载本组织的归档。关闭会使在线归档下载凭证失效，已保存的文件仍可查阅。"
+    : "当前不能申请或下载在线归档。已保存的文件仍可查阅。";
+  $("closure-more").hidden = !preview.next_after;
+  $("closure-confirm").hidden = Boolean(preview.next_after);
+}
+
+async function previewClosure(continuation = false) {
+  const project = admin.project;
+  const previous = continuation ? admin.closure : null;
+  const path = `${endpoint(project)}/closure-preview`;
+  const preview = await json(admin.token, previous ? `${path}?after=${previous.next_after}` : path);
+  if (admin.project !== project) return;
+  if (preview.grant_epoch !== project.grant_epoch) {
+    await refreshAdmin(project.link_id);
+    throw new Error("合作授权已更新，请重新预览关闭影响。");
+  }
+  if (previous && preview.channel_revision !== previous.channel_revision) {
+    await previewClosure();
+    throw new Error("频道范围已更新，已重新载入第一页。");
+  }
+  admin.closure = { ...preview, channels: [...(previous?.channels || []), ...preview.channels] };
+  $("closure-preview").closest("details").open = true;
+  renderClosure();
+  $("closure-preview").focus();
+}
+
+async function changeState(project, state, closure) {
+  const token = admin.token;
+  const body = { state, grant_epoch: project.grant_epoch };
+  if (closure) body.channel_revision = closure.channel_revision;
+  const receipt = await json(token, `${endpoint(project)}/state`, "PUT", body);
+  if (admin.token !== token || admin.project !== project) return;
   await refreshAdmin(project.link_id);
+  if (admin.token !== token || admin.project?.link_id !== project.link_id) return;
   if (admin.archive) await refreshArchive();
+  if (state === "closed") $("closure-receipt").focus();
   feedback(state === "closed" ? `合作已关闭 · 关闭代际 ${receipt.closure_epoch}。可查看审计和归档回执。` : "合作状态已更新。");
 }
 
@@ -288,12 +342,15 @@ form("admin-login", async (data) => {
 
 action($("admin-logout"), () => {
   adminSession++;
-  Object.assign(admin, { token: "", links: [], spaces: [], project: null, archive: null, preview: null });
+  Object.assign(admin, { token: "", links: [], spaces: [], project: null, archive: null, preview: null, closure: null });
   inviteForm.reset();
   $("invite-spaces").replaceChildren();
   $("admin-invitations").replaceChildren();
   setInviteDates();
   renderInvitePreview();
+  renderClosure();
+  $("closure-receipt").hidden = true;
+  $("closure-receipt").textContent = "";
   $("admin-workspace").hidden = true;
   $("admin-login").hidden = false;
   $("grant-proof").hidden = true;
@@ -309,6 +366,28 @@ form("diagnostics-query", async (data) => {
 });
 action($("admin-refresh"), async () => { await refreshAdmin(); if (admin.archive) await refreshArchive(); });
 action($("load-audit"), loadAudit);
+action($("closure-more"), () => previewClosure(true));
+action($("closure-cancel"), () => {
+  admin.closure = null;
+  renderClosure();
+  $("open-closure-preview")?.focus();
+});
+action($("closure-confirm"), async () => {
+  const project = admin.project;
+  const preview = admin.closure;
+  if (!preview || preview.next_after) return;
+  try {
+    await changeState(project, "closed", preview);
+  } catch (error) {
+    if (admin.project === project && error.status === 409) {
+      admin.closure = null;
+      renderClosure();
+      await previewClosure();
+      throw new Error("关闭范围已变化，请核对后重新确认。");
+    }
+    throw error;
+  }
+});
 action($("preview-export"), previewArchive);
 action($("request-export"), () => requestArchive());
 action($("export-next"), () => requestArchive(true));
@@ -325,6 +404,11 @@ action($("download-export"), async () => {
     const pass = await json(token, `${path}/grant`, "POST");
     const response = await request(token, `${path}/content`, { headers: { "X-Export-Token": pass.token } });
     if (response.headers.get("X-Archive-SHA256") !== archive.archive_digest) throw new Error("归档摘要与回执不一致。");
+    if (crypto.subtle) {
+      const digest = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
+      const actual = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (actual !== archive.archive_digest) throw new Error("归档文件内容与回执摘要不一致。");
+    }
     if (admin.token === token) await saveResponse(response, `project-archive-${archive.export_id}.json`);
   } finally {
     if (admin.token === token && admin.archive?.export_id === archive.export_id) await refreshArchive();

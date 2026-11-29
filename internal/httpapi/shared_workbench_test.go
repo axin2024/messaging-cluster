@@ -117,10 +117,14 @@ func checkSharedWorkbench(t *testing.T, width int) {
 		DeviceSync          uint64 `json:"phone_sync_before_reconnect"`
 		RetractedAttachment uint64 `json:"retracted_attachment_seq"`
 		InboxOverview       bool   `json:"inbox_overview_verified"`
+		ClosureEpoch        uint64 `json:"closure_epoch"`
+		ArchiveDigest       string `json:"archive_digest"`
+		RefreshedChannel    uint64 `json:"refreshed_channel"`
 	}
 	if err = json.Unmarshal(output, &browser); err != nil || browser.Link == 0 || browser.Channel == 0 || browser.Seq == 0 ||
 		browser.AuthorizationsSeen != 3 || browser.SessionScopes != 2 || browser.SharedRead != 3 || browser.DeviceSync != 2 ||
-		browser.RetractedAttachment != 4 || !browser.InboxOverview {
+		browser.RetractedAttachment != 4 || !browser.InboxOverview ||
+		browser.ClosureEpoch < 2 || len(browser.ArchiveDigest) != 64 || browser.RefreshedChannel == 0 {
 		t.Fatalf("invalid browser evidence: %s, %v", output, err)
 	}
 	db, err := sql.Open("mysql", dsn)

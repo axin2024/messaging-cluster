@@ -64,8 +64,9 @@ func (s *Server) changePartnerState(w http.ResponseWriter, r *http.Request) {
 	}
 	id, valid := parseID(r.PathValue("link"))
 	var body struct {
-		Epoch uint64 `json:"grant_epoch"`
-		State string `json:"state"`
+		Epoch           uint64  `json:"grant_epoch"`
+		State           string  `json:"state"`
+		ChannelRevision *uint64 `json:"channel_revision"`
 	}
 	if !read(w, r, &body) {
 		return
@@ -74,12 +75,36 @@ func (s *Server) changePartnerState(w http.ResponseWriter, r *http.Request) {
 		problem(w, 422, "invalid_link_state")
 		return
 	}
-	result, err := s.store.ChangePartnerState(r.Context(), scope, id, body.Epoch, body.State)
+	result, err := s.store.ChangePartnerState(r.Context(), scope, id, body.Epoch, body.State, body.ChannelRevision)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	write(w, 200, result)
+}
+
+func (s *Server) previewPartnerClosure(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authSharedAdmin(w, r)
+	if !ok {
+		return
+	}
+	link, valid := parseID(r.PathValue("link"))
+	var after uint64
+	if value := r.URL.Query().Get("after"); value != "" {
+		var err error
+		after, err = strconv.ParseUint(value, 10, 64)
+		valid = valid && err == nil
+	}
+	if !valid {
+		problem(w, 422, "invalid_closure_page")
+		return
+	}
+	preview, err := s.store.PreviewPartnerClosure(r.Context(), scope, link, after)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	write(w, 200, preview)
 }
 
 func (s *Server) sharedAudit(w http.ResponseWriter, r *http.Request) {

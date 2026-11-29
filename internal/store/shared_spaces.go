@@ -104,7 +104,7 @@ type PartnerState struct {
 	ClosureEpoch uint64 `json:"closure_epoch,omitempty"`
 }
 
-func (s *Store) ChangePartnerState(ctx context.Context, actor Scope, id, epoch uint64, state string) (PartnerState, error) {
+func (s *Store) ChangePartnerState(ctx context.Context, actor Scope, id, epoch uint64, state string, expectedChannels *uint64) (PartnerState, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return PartnerState{}, err
@@ -132,6 +132,15 @@ func (s *Store) ChangePartnerState(ctx context.Context, actor Scope, id, epoch u
 	}
 	if epoch != current.epoch {
 		return PartnerState{}, ErrConflict
+	}
+	if state == "closed" && expectedChannels != nil {
+		revision, err := closureChannelRevision(ctx, tx, id, actor == current.host)
+		if err != nil {
+			return PartnerState{}, err
+		}
+		if revision != *expectedChannels {
+			return PartnerState{}, ErrConflict
+		}
 	}
 	result.Epoch++
 	result.State = state

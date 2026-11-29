@@ -45,6 +45,7 @@ func New(storage *store.Store, cluster *gateway.Gateway, blobs media.Blobs, logg
 	routes.HandleFunc("GET /v1/shared-projects", s.memberProjectLinks)
 	routes.HandleFunc("GET /v1/admin/partner-invitations", s.incomingInvitations)
 	routes.HandleFunc("PUT /v1/admin/partner-links/{link}/state", s.changePartnerState)
+	routes.HandleFunc("GET /v1/admin/partner-links/{link}/closure-preview", s.previewPartnerClosure)
 	routes.HandleFunc("GET /v1/admin/partner-links/{link}/audit", s.sharedAudit)
 	routes.HandleFunc("POST /v1/admin/partner-links/{link}/exports", s.createSharedExport)
 	routes.HandleFunc("GET /v1/admin/partner-links/{link}/export-preview", s.previewSharedExport)

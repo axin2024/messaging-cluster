@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 
@@ -358,6 +360,100 @@ async function readAnchor(page) {
   });
 }
 
+async function checkExitHandover(host, peer, peerTenantID) {
+  async function api(page, method, path, token, status, data, key) {
+    const headers = {Authorization: `Bearer ${token}`};
+    if (key) headers["Idempotency-Key"] = key;
+    const response = await page.request.fetch(new URL(path, page.url()).href, {method, headers, data});
+    assert.equal(response.status(), status, `${method} ${path}: ${await response.text()}`);
+    return response.json();
+  }
+  const hostAdmin = fixture.host_admin;
+  const peerAdmin = fixture.peer_admin;
+  const space = await api(host, "POST", "/v1/admin/shared-spaces", hostAdmin, 201,
+    {key: "exit-handover", title: "退出交割样例", purpose: "核对归档内容和关闭范围"});
+  const scopes = ["project:read", "thread:write"];
+  const expires = new Date(Date.now() + 86_400_000).toISOString();
+  const invitation = await api(host, "POST", `/v1/admin/shared-spaces/${space.space_id}/invitations`, hostAdmin, 201,
+    {peer_tenant: fixture.peer_tenant, peer_app: "dispatch", scope: scopes, seat_limit: 5,
+      accept_before: new Date(Date.now() + 3_600_000).toISOString(), expires_at: expires}, "exit-invite");
+  const link = await api(peer, "POST", `/shared-spaces/${space.space_id}/partners/${peerTenantID}/accept`, peerAdmin, 200,
+    {invitation_id: invitation.invitation_id, policy_rev: invitation.policy_rev, scope: scopes}, "exit-accept");
+  const adminPath = `/v1/admin/partner-links/${link.link_id}`;
+  const addChannel = (key, title, audience) => api(host, "POST", `${adminPath}/channels`, hostAdmin, 201,
+    {key, title, audience, history_from: "join"});
+  const channel = await addChannel("handover", "交割资料", "shared");
+  await addChannel("internal", "本方审批资料", "host");
+  await api(host, "POST", `${adminPath}/grants`, hostAdmin, 200, {
+    user_id: fixture.host_user, expected_version: 0, duty_role: "buyer", expires_at: expires,
+  }, "exit-host");
+  const messagesPath = `/v1/shared-channels/${channel.channel_id}/messages`;
+  const body = "待交割采购文件的归档验收样例";
+  await api(host, "POST", messagesPath, fixture.read_sender, 201, {client_id: "exit-message", body});
+  for (const page of [host, peer]) {
+    await keyboard(page, page.locator("#admin-refresh"), "Enter");
+    await keyboard(page, page.locator("#admin-links").getByRole("button", {name: /退出交割样例/}), "Enter");
+  }
+  const previewPath = `${adminPath}/closure-preview`;
+  const open = page => interact(page, "GET", previewPath, 200, () => keyboard(page, page.locator("#open-closure-preview"), "Enter"));
+  const peerScope = await (await open(peer)).json();
+  assert.deepEqual(peerScope.channels.map(item => item.title), ["交割资料"]);
+  const peerPanel = peer.locator("#closure-preview");
+  await peerPanel.getByText(/交割资料 · 两组织共享/).waitFor();
+  assert.equal(await peerPanel.getByText(/本方审批资料/).count(), 0);
+  await keyboard(peer, peer.locator("#closure-cancel"), "Enter");
+  await peerPanel.waitFor({state: "hidden"});
+  assert.equal(await peer.locator("#open-closure-preview").evaluate(node => node === document.activeElement), true);
+
+  const scope = await (await open(host)).json();
+  assert.deepEqual(scope.channels.map(item => item.title), ["交割资料", "本方审批资料"]);
+  const panel = host.locator("#closure-preview");
+  await panel.getByText(/频道消息、线程、搜索结果和附件/).waitFor();
+  await panel.getByText(/本方审批资料 · 主持方内部/).waitFor();
+  assert.ok(await host.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal(await panel.evaluate(node => node === document.activeElement), true);
+  const evidence = process.env.MESSAGING_BROWSER_EVIDENCE;
+  if (evidence) await panel.screenshot({path: join(evidence, `closure-preview-${width}.png`)});
+  await interact(host, "GET", `${adminPath}/export-preview`, 200,
+    () => keyboard(host, host.locator("#preview-export"), "Enter"));
+  await host.locator("#export-preview").getByText(/1 条可归档消息/).waitFor();
+  const requested = await interact(host, "POST", `${adminPath}/exports`, 202,
+    () => keyboard(host, host.locator("#request-export"), "Enter"));
+  const archive = await requested.json();
+  const archivePath = `${adminPath}/exports/${archive.export_id}`;
+  let ready = archive;
+  for (let attempt = 0; attempt < 30 && ready.state === "queued"; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    ready = await (await interact(host, "GET", archivePath, 200,
+      () => keyboard(host, host.locator("#refresh-export"), "Enter"))).json();
+  }
+  assert.equal(ready.state, "ready");
+  await host.locator("#export-proof").getByText(`SHA-256 ${ready.archive_digest}`, {exact: true}).waitFor();
+  const [download] = await Promise.all([host.waitForEvent("download"), keyboard(host, host.locator("#download-export"), "Enter")]);
+  const contents = await readFile(await download.path());
+  assert.ok(contents.includes(body));
+  assert.equal(createHash("sha256").update(contents).digest("hex"), ready.archive_digest);
+
+  const added = await addChannel("late", "新增交割频道", "shared");
+  const close = status => interact(host, "PUT", `${adminPath}/state`, status,
+    () => keyboard(host, host.locator("#closure-confirm"), "Enter"));
+  await close(409);
+  await panel.getByText(/新增交割频道/).waitFor();
+  const receipt = await (await close(200)).json();
+  assert.equal(receipt.closure_epoch, scope.grant_epoch + 1);
+  const proof = host.locator("#closure-receipt");
+  await proof.getByText(`关闭回执 · 合作 #${link.link_id} · 关闭代际 ${receipt.closure_epoch}`, {exact: true}).waitFor();
+  await host.locator("#export-proof").getByText(/凭证已失效/).waitFor();
+  await host.locator("#download-export").waitFor({state: "hidden"});
+  assert.equal(await proof.evaluate(node => node === document.activeElement), true);
+  if (evidence) await proof.screenshot({path: join(evidence, `closure-receipt-${width}.png`)});
+  await api(host, "GET", messagesPath, fixture.read_sender, 404);
+  await api(host, "POST", `${archivePath}/grant`, hostAdmin, 404);
+  await keyboard(peer, peer.locator("#admin-refresh"), "Enter");
+  await peer.locator("#closure-receipt").getByText(/关闭回执/).waitFor();
+  return {closure_epoch: receipt.closure_epoch, archive_digest: ready.archive_digest, refreshed_channel: added.channel_id};
+}
+
 try {
   const sessionScopes = await checkDeviceScopes();
   await checkConnectionState();
@@ -654,6 +750,7 @@ try {
   await reconnect.locator("#feedback").getByText(/此前打开的项目已不可访问/).waitFor();
   assert.equal(await reconnect.locator("#timeline li").count(), 0);
 
+  const handover = await checkExitHandover(host, peer, new URL(signed.url()).pathname.split("/").at(-2));
   console.log(JSON.stringify({
     link_id: linkID, channel_id: channelID, seq, grant_epoch: receipt.grant_epoch,
     revoke_confirmed_ms: revokeConfirmed, attachment_sent_ms: attachmentSent,
@@ -663,6 +760,7 @@ try {
     retracted_attachment_seq: retractedAttachmentSeq,
     inbox_overview_verified: inboxOverview,
     offline_sequences: missedSeqs, anchored_sequence: Number(reading[0]), viewport_width: width, retried_sequence: originallyCommitted,
+    ...handover,
   }));
 } finally {
   await browser.close();
