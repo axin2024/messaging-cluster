@@ -19,7 +19,8 @@ import (
 )
 
 func TestRealtimeDeliveryAndSlowPeerIsolationOnMySQL(t *testing.T) {
-	storage := syncTestStore(t, testMySQLDSN(t))
+	dsn := testMySQLDSN(t)
+	storage := syncTestStore(t, dsn)
 	first := gatewayTestServer(t, storage, "delivery-sender")
 	second := gatewayTestServer(t, storage, "delivery-receivers")
 	f := identityFixture{handler: first.Config.Handler}
@@ -90,7 +91,8 @@ func TestRealtimeDeliveryAndSlowPeerIsolationOnMySQL(t *testing.T) {
 		}
 	}
 	if health.CommittedMessages != count*2 || len(health.Nodes) != 2 || health.Nodes[0].Active != 1 || health.Nodes[1].Active != 2 ||
-		!health.Nodes[0].Healthy || !health.Nodes[1].Healthy || health.OldestOutboxMillis != 0 {
+		!health.Nodes[0].Healthy || !health.Nodes[1].Healthy || health.OldestOutboxMillis != 0 ||
+		health.Nodes[0].Name != "delivery-sender" || health.Nodes[1].Name != "delivery-receivers" || health.Nodes[0].ID == health.Nodes[1].ID {
 		t.Fatalf("unexpected diagnostics: %+v", health)
 	}
 	var status store.MessageDelivery
@@ -129,6 +131,28 @@ func TestRealtimeDeliveryAndSlowPeerIsolationOnMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	ackDelivery(t, ctx, healthySocket, event, "retraction", healthyChat.ID, count)
+
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), `UPDATE messages SET created_at = UTC_TIMESTAMP(6) - INTERVAL 5 MINUTE
+		WHERE conversation_id = ? AND seq = 1`, slowChat.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, "GET", diagnostics+"?window_minutes=0", admin, nil, http.StatusBadRequest, nil)
+	f.check(t, "GET", diagnostics+"?window_minutes=1", admin, nil, http.StatusOK, &health)
+	if health.WindowMinutes != 1 || health.ObservedAt.Sub(health.WindowStartedAt) != time.Minute || health.CommittedMessages != count*2-1 {
+		t.Fatalf("one-minute diagnostics: %+v", health)
+	}
+	var wide, outside store.Diagnostics
+	f.check(t, "GET", diagnostics+"?window_minutes=10", admin, nil, http.StatusOK, &wide)
+	f.check(t, "GET", diagnostics+"?window_minutes=10", outsideAdmin, nil, http.StatusOK, &outside)
+	if wide.ObservedAt.Sub(wide.WindowStartedAt) != 10*time.Minute || wide.CommittedMessages != count*2 || wide.Scope != health.Scope ||
+		outside.TenantID == wide.TenantID || outside.CommittedMessages != 0 || len(outside.Nodes) != 0 {
+		t.Fatalf("diagnostics window or application isolation: wide %+v, outside %+v", wide, outside)
+	}
 }
 
 type deliveryFrame struct {
@@ -318,5 +342,13 @@ func TestTenantRateQuotaAcrossAppsAndGatewaysOnMySQL(t *testing.T) {
 	}
 	if biggest != 1 || buckets != len(accepted) || total != len(accepted) {
 		t.Fatalf("one shared quota should match only persisted messages: %d buckets, %d charged, max %d, %d accepted", buckets, total, biggest, len(accepted))
+	}
+	var primary, secondary store.Diagnostics
+	f.check(t, "GET", "/v1/admin/diagnostics", admin, nil, http.StatusOK, &primary)
+	f2.check(t, "GET", "/v1/admin/diagnostics", secondAdmin, nil, http.StatusOK, &secondary)
+	if primary.TenantID != secondary.TenantID || primary.AppID == secondary.AppID ||
+		primary.MessagesPerSecond != 1 || secondary.MessagesPerSecond != 1 ||
+		primary.CommittedMessages+secondary.CommittedMessages != uint64(len(accepted)) {
+		t.Fatalf("tenant quota and per-app message counts: primary %+v, secondary %+v", primary, secondary)
 	}
 }

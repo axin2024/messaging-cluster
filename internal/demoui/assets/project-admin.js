@@ -1,6 +1,7 @@
 import { $, absoluteDate, action, displayDate, element, feedback, form, identifier, json, key, list, localDate, request, rowButton, saveResponse } from "./project-common.js";
 
 const admin = { token: "", links: [], spaces: [], project: null, archive: null, preview: null };
+let adminSession = 0;
 const states = { active: "有效", frozen: "冻结", closed: "已关闭", pending: "待签认", expired: "已到期" };
 const archiveStates = { queued: "待生成", ready: "已生成", failed: "生成失败", invalidated: "凭证已失效", expired: "已到期" };
 const events = {
@@ -30,6 +31,40 @@ function renderAdminLinks() {
 
 function invitationFacts(target, entries) {
   target.replaceChildren(...entries.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
+}
+
+function diagnosticTime(value) {
+  const node = element("time", displayDate(value));
+  node.dateTime = value;
+  return node;
+}
+
+function renderDiagnostics(report) {
+  $("diagnostics-scope").textContent = `租户 #${report.tenant_id} · 应用 #${report.app_id} · 最近 ${report.window_minutes} 分钟`;
+  $("diagnostics-window").replaceChildren("本地时间 ", diagnosticTime(report.window_started_at), " 至 ", diagnosticTime(report.observed_at));
+  invitationFacts($("diagnostics-delivery"), [
+    ["已写入消息", report.committed_messages], ["排队", report.delivery.queued],
+    ["已交给网关", report.delivery.offered], ["已发送", report.delivery.sent],
+    ["已确认", report.delivery.acked], ["等待补拉", report.delivery.resync],
+  ]);
+  invitationFacts($("diagnostics-capacity"), [
+    ["租户共享配额", `${report.messages_per_second} 条/秒`], ["待分发消息", report.pending_outbox],
+    ["最长等待", `${report.oldest_outbox_ms} ms`],
+  ]);
+  $("diagnostics-nodes").replaceChildren(...report.nodes.map(node => {
+    const card = element("li", "");
+    const facts = element("dl", "", "invite-facts");
+    invitationFacts(facts, [
+      ["采样时状态", node.healthy ? "租约有效" : "已离线"], ["租约到期", displayDate(node.lease_until)],
+      ["当前连接", node.active_connections], ["当前未完成投递", node.pending_deliveries],
+      ["最长等待", `${node.oldest_pending_ms} ms`], ["窗口内重连", node.reconnects], ["窗口内心跳超时", node.heartbeat_timeouts],
+    ]);
+    card.append(element("h4", `${node.name} · #${node.id}`), facts);
+    return card;
+  }));
+  $("diagnostics-empty").hidden = report.nodes.length !== 0;
+  $("diagnostics-result").hidden = false;
+  $("diagnostics-result").focus();
 }
 
 function inviteTerms({ scope, share_history, seat_limit, retention_days, expires_at, accept_before }) {
@@ -252,6 +287,7 @@ form("admin-login", async (data) => {
 });
 
 action($("admin-logout"), () => {
+  adminSession++;
   Object.assign(admin, { token: "", links: [], spaces: [], project: null, archive: null, preview: null });
   inviteForm.reset();
   $("invite-spaces").replaceChildren();
@@ -261,6 +297,15 @@ action($("admin-logout"), () => {
   $("admin-workspace").hidden = true;
   $("admin-login").hidden = false;
   $("grant-proof").hidden = true;
+  $("diagnostics-query").reset();
+  $("diagnostics-result").hidden = true;
+  for (const id of ["diagnostics-scope", "diagnostics-window", "diagnostics-delivery", "diagnostics-capacity", "diagnostics-nodes"]) $(id).replaceChildren();
+});
+form("diagnostics-query", async (data) => {
+  const session = adminSession;
+  const query = new URLSearchParams({ window_minutes: data.get("window") });
+  const report = await json(admin.token, `/v1/admin/diagnostics?${query}`);
+  if (adminSession === session) renderDiagnostics(report);
 });
 action($("admin-refresh"), async () => { await refreshAdmin(); if (admin.archive) await refreshArchive(); });
 action($("load-audit"), loadAudit);

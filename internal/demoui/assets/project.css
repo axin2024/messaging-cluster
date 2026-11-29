@@ -90,6 +90,12 @@ summary { font-weight: 650; cursor: pointer; }
 .invite-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .65rem; }
 .invite-facts dt { color: var(--muted); }
 .invite-facts dd { margin: 0; overflow-wrap: anywhere; }
+.diagnostics-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .7rem; padding: 0; list-style: none; }
+.diagnostics-summary > * { min-width: 0; padding: .65rem; border: 1px solid var(--border); border-radius: .5rem; overflow-wrap: anywhere; }
+.diagnostics-summary h4 { margin: 0; }
+.diagnostics-summary dl { margin: .45rem 0 0; }
+#diagnostics-result { margin-top: .75rem; }
+#diagnostics-scope, #diagnostics-window { margin: .3rem 0; }
 #legacy-preview { white-space: pre-wrap; }
 .audit { max-height: 22rem; overflow: auto; }
 

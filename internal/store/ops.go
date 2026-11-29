@@ -26,6 +26,9 @@ type NodeHealth struct {
 }
 
 type Diagnostics struct {
+	Scope
+	ObservedAt         time.Time      `json:"observed_at"`
+	WindowStartedAt    time.Time      `json:"window_started_at"`
 	WindowMinutes      int            `json:"window_minutes"`
 	MessagesPerSecond  int            `json:"messages_per_second"`
 	CommittedMessages  uint64         `json:"committed_messages"`
@@ -41,16 +44,19 @@ func (s *Store) Diagnostics(ctx context.Context, scope Scope, window int) (Diagn
 		return Diagnostics{}, err
 	}
 	defer tx.Rollback()
-	result := Diagnostics{WindowMinutes: window, Nodes: []NodeHealth{}}
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT messages_per_second FROM tenant_message_limits WHERE tenant_id = ?), ?),
-		(SELECT COUNT(*) FROM messages WHERE tenant_id = ? AND app_id = ? AND created_at >= TIMESTAMPADD(MINUTE, ?, UTC_TIMESTAMP(6)))`,
-		scope.TenantID, DefaultMessagesPerSecond, scope.TenantID, scope.AppID, -window).Scan(&result.MessagesPerSecond, &result.CommittedMessages)
+	result := Diagnostics{Scope: scope, WindowMinutes: window, Nodes: []NodeHealth{}}
+	err = tx.QueryRowContext(ctx, `SELECT UTC_TIMESTAMP(6), TIMESTAMPADD(MINUTE, ?, UTC_TIMESTAMP(6)),
+		COALESCE((SELECT messages_per_second FROM tenant_message_limits WHERE tenant_id = ?), ?),
+		(SELECT COUNT(*) FROM messages WHERE tenant_id = ? AND app_id = ?
+		AND created_at BETWEEN TIMESTAMPADD(MINUTE, ?, UTC_TIMESTAMP(6)) AND UTC_TIMESTAMP(6))`,
+		-window, scope.TenantID, DefaultMessagesPerSecond, scope.TenantID, scope.AppID, -window).
+		Scan(&result.ObservedAt, &result.WindowStartedAt, &result.MessagesPerSecond, &result.CommittedMessages)
 	if err != nil {
 		return Diagnostics{}, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(TIMESTAMPDIFF(MICROSECOND, MIN(o.created_at), UTC_TIMESTAMP(6)) DIV 1000, 0)
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(TIMESTAMPDIFF(MICROSECOND, MIN(o.created_at), ?) DIV 1000, 0)
 		FROM message_outbox AS o JOIN messages AS m ON m.conversation_id = o.conversation_id AND m.seq = o.seq
-		WHERE o.live_delivery = TRUE AND o.dispatched_at IS NULL AND m.tenant_id = ? AND m.app_id = ?`, scope.TenantID, scope.AppID).
+		WHERE o.live_delivery = TRUE AND o.dispatched_at IS NULL AND m.tenant_id = ? AND m.app_id = ?`, result.ObservedAt, scope.TenantID, scope.AppID).
 		Scan(&result.PendingOutbox, &result.OldestOutboxMillis)
 	if err != nil {
 		return Diagnostics{}, err
@@ -58,31 +64,33 @@ func (s *Store) Diagnostics(ctx context.Context, scope Scope, window int) (Diagn
 	const counts = `COUNT(IF(a.state = 'queued', 1, NULL)), COUNT(IF(a.state = 'offered', 1, NULL)),
 		COUNT(IF(a.state = 'sent', 1, NULL)), COUNT(IF(a.state = 'acked', 1, NULL)), COUNT(IF(a.state = 'resync', 1, NULL))`
 	err = scanDeliveryCounts(tx.QueryRowContext(ctx, `SELECT `+counts+` FROM delivery_attempts AS a
-		WHERE a.tenant_id = ? AND a.app_id = ? AND a.created_at >= TIMESTAMPADD(MINUTE, ?, UTC_TIMESTAMP(6))`,
-		scope.TenantID, scope.AppID, -window), &result.Delivery)
+		WHERE a.tenant_id = ? AND a.app_id = ? AND a.created_at BETWEEN ? AND ?`,
+		scope.TenantID, scope.AppID, result.WindowStartedAt, result.ObservedAt), &result.Delivery)
 	if err != nil {
 		return Diagnostics{}, err
 	}
 	rows, err := tx.QueryContext(ctx, `WITH backlog AS (
 		SELECT node_id, COUNT(*) AS pending,
-		TIMESTAMPDIFF(MICROSECOND, MIN(created_at), UTC_TIMESTAMP(6)) DIV 1000 AS oldest_ms
+		TIMESTAMPDIFF(MICROSECOND, MIN(created_at), ?) DIV 1000 AS oldest_ms
 		FROM delivery_attempts WHERE tenant_id = ? AND app_id = ? AND state IN ('queued', 'offered', 'sent')
 		GROUP BY node_id
 	)
 	SELECT n.id, n.node_name, n.lease_until,
-		(n.stopped_at IS NULL AND n.lease_until > UTC_TIMESTAMP(6)) AS healthy,
-		COUNT(IF(c.disconnected_at IS NULL AND n.stopped_at IS NULL AND n.lease_until > UTC_TIMESTAMP(6)
+		(n.stopped_at IS NULL AND n.lease_until > ?) AS healthy,
+		COUNT(IF(c.disconnected_at IS NULL AND n.stopped_at IS NULL AND n.lease_until > ?
 			AND d.connection_epoch = c.epoch AND d.credential_version = c.credential_version
-			AND d.revoked_at IS NULL AND d.expires_at > UTC_TIMESTAMP(6), 1, NULL)),
-		COUNT(IF(c.epoch > 1 AND c.connected_at >= TIMESTAMPADD(MINUTE, ?, UTC_TIMESTAMP(6)), 1, NULL)),
-		COUNT(IF(c.close_reason = 'heartbeat_timeout' AND c.disconnected_at >= TIMESTAMPADD(MINUTE, ?, UTC_TIMESTAMP(6)), 1, NULL)),
+			AND d.revoked_at IS NULL AND d.expires_at > ?, 1, NULL)),
+		COUNT(IF(c.epoch > 1 AND c.connected_at BETWEEN ? AND ?, 1, NULL)),
+		COUNT(IF(c.close_reason = 'heartbeat_timeout' AND c.disconnected_at BETWEEN ? AND ?, 1, NULL)),
 		COALESCE(b.pending, 0), COALESCE(b.oldest_ms, 0)
 		FROM device_connections AS c JOIN devices AS d ON d.id = c.device_id JOIN gateway_nodes AS n ON n.id = c.node_id
 		LEFT JOIN backlog AS b ON b.node_id = n.id
-		WHERE c.tenant_id = ? AND c.app_id = ? AND (c.connected_at >= TIMESTAMPADD(MINUTE, ?, UTC_TIMESTAMP(6))
-		OR c.disconnected_at >= TIMESTAMPADD(MINUTE, ?, UTC_TIMESTAMP(6)) OR c.disconnected_at IS NULL OR b.pending IS NOT NULL)
+		WHERE c.tenant_id = ? AND c.app_id = ? AND (c.connected_at BETWEEN ? AND ?
+		OR c.disconnected_at BETWEEN ? AND ? OR c.disconnected_at IS NULL OR b.pending IS NOT NULL)
 		GROUP BY n.id, n.node_name, n.lease_until, n.stopped_at, b.pending, b.oldest_ms ORDER BY n.id`,
-		scope.TenantID, scope.AppID, -window, -window, scope.TenantID, scope.AppID, -window, -window)
+		result.ObservedAt, scope.TenantID, scope.AppID, result.ObservedAt, result.ObservedAt, result.ObservedAt,
+		result.WindowStartedAt, result.ObservedAt, result.WindowStartedAt, result.ObservedAt,
+		scope.TenantID, scope.AppID, result.WindowStartedAt, result.ObservedAt, result.WindowStartedAt, result.ObservedAt)
 	if err != nil {
 		return Diagnostics{}, err
 	}

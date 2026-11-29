@@ -102,6 +102,27 @@
           <button type="button" id="admin-logout">断开管理端</button>
         </aside>
         <div class="stack">
+          <section class="panel content" aria-label="运维诊断">
+            <details>
+              <summary>运维诊断</summary>
+              <form id="diagnostics-query" class="inline section-title">
+                <label>时间窗（分钟）<input name="window" type="number" min="1" max="1440" value="15" required></label>
+                <button type="submit">读取诊断</button>
+              </form>
+              <section id="diagnostics-result" aria-labelledby="diagnostics-title" tabindex="-1" hidden>
+                <h3 id="diagnostics-title">诊断读数</h3>
+                <p id="diagnostics-scope" class="muted"></p>
+                <p id="diagnostics-window" class="muted"></p>
+                <div class="diagnostics-summary">
+                  <div><h4>窗口内投递</h4><dl id="diagnostics-delivery" class="invite-facts"></dl></div>
+                  <div><h4>采样时积压与配额</h4><dl id="diagnostics-capacity" class="invite-facts"></dl></div>
+                </div>
+                <h4>网关节点</h4>
+                <ul id="diagnostics-nodes" class="diagnostics-summary"></ul>
+                <p id="diagnostics-empty" hidden>该应用在此窗口内没有活动或积压网关。</p>
+              </section>
+            </details>
+          </section>
           <section class="panel content">
             <h2>空间与邀请</h2>
             <details><summary>创建空间</summary>

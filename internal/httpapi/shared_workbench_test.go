@@ -40,11 +40,27 @@ func checkSharedWorkbench(t *testing.T, width int) {
 	t.Cleanup(peerHTTP.Close)
 	buyerTenant, buyerAdmin := messageTestApp(t, storage)
 	supplierTenant, supplierAdmin := messageTestApp(t, storage)
+	if err := storage.SetTenantSendLimit(t.Context(), buyerTenant, 80); err != nil {
+		t.Fatal(err)
+	}
 	f := identityFixture{handler: hostGateway.Config.Handler}
 	buyer := messageTestUser(t, f, buyerTenant, buyerAdmin, "buyer")
 	supplier := messageTestUser(t, f, supplierTenant, supplierAdmin, "supplier")
 	otherBuyer := messageTestUser(t, f, supplierTenant, supplierAdmin, "buyer")
 	receiver := messageTestUser(t, f, buyerTenant, buyerAdmin, "receiver")
+	for _, target := range []struct{ origin, tenant, admin string }{
+		{hostGateway.URL, buyerTenant, buyerAdmin}, {peerGateway.URL, supplierTenant, supplierAdmin},
+	} {
+		user := messageTestUser(t, f, target.tenant, target.admin, "diagnostic")
+		socket, _ := dialGateway(t, target.origin, user.Token, "")
+		go func() {
+			for {
+				if _, _, err := socket.Read(t.Context()); err != nil {
+					return
+				}
+			}
+		}()
+	}
 	var group store.Conversation
 	f.check(t, "POST", "/v1/conversations/group", buyer.Token, map[string]string{
 		"title": "阅读位置样例", "history_policy": "since_join",

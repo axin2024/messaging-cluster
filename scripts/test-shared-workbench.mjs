@@ -368,6 +368,27 @@ try {
     adminPage(fixture.host_origin, fixture.host_admin),
     adminPage(fixture.peer_origin, fixture.peer_admin),
   ]);
+  const diagnostics = host.locator("#diagnostics-result");
+  await keyboard(host, host.getByText("运维诊断", { exact: true }), "Enter");
+  await fields(host, "#diagnostics-query", { window: 30 });
+  const diagnosticsResponse = await interact(host, "GET", "/v1/admin/diagnostics", 200,
+    () => keyboard(host, host.locator("#diagnostics-query button"), "Enter"));
+  const readings = await diagnosticsResponse.json();
+  assert.equal(readings.window_minutes, 30);
+  assert.equal(Date.parse(readings.observed_at) - Date.parse(readings.window_started_at), 30 * 60 * 1000);
+  assert.equal(readings.messages_per_second, 80);
+  const currentNode = readings.nodes.find(node => node.name === `workbench-host-${width}`);
+  assert.ok(currentNode?.id && currentNode.active_connections > 0);
+  await diagnostics.getByText(`${currentNode.name} · #${currentNode.id}`, { exact: true }).waitFor();
+  await diagnostics.getByText("80 条/秒", { exact: true }).waitFor();
+  await diagnostics.getByText("待分发消息", { exact: true }).waitFor();
+  const bounds = host.locator("#diagnostics-window time");
+  assert.equal(await bounds.first().getAttribute("datetime"), readings.window_started_at);
+  assert.equal(await bounds.last().getAttribute("datetime"), readings.observed_at);
+  assert.equal(await diagnostics.evaluate(node => document.activeElement === node), true);
+  assert.ok(await host.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await capture(host, "operations-diagnostics");
+  await keyboard(host, host.getByText("运维诊断", { exact: true }), "Enter");
   await keyboard(host, host.locator("summary").filter({ hasText: /^创建空间$/ }), "Enter");
   await fields(host, "#create-space", { key: "browser-procurement", title: "跨组织采购确认", purpose: "验证采购文件的授权与撤回" });
   const created = await interact(host, "POST", "/v1/admin/shared-spaces", 201, () => keyboard(host, host.locator("#create-space button"), "Enter"));
