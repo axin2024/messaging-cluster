@@ -48,6 +48,10 @@ main { max-width: 1170px; margin: 2.5rem auto; padding: 0 1.25rem; }
 .rooms button { white-space: normal; width: 100%; text-align: left; display: grid; gap: 0.2rem; }
 .rooms button[aria-current="true"] { background: var(--light); border-color: #bfd2c2; }
 .rooms small, .message-meta { color: var(--muted); font-variant-numeric: tabular-nums; }
+.room-statuses { display: flex; flex-wrap: wrap; gap: 0.2rem 0.65rem; }
+.room-statuses .room-unread { color: var(--ink); font-weight: 700; }
+.room-actions { display: grid; flex-shrink: 0; gap: 0.35rem; }
+.room-actions button[aria-pressed="true"] { background: var(--light); }
 .conversation { min-width: 0; display: grid; }
 .empty { align-self: center; padding: 2rem; text-align: center; }
 .opened { display: flex; flex-direction: column; min-width: 0; }
@@ -86,7 +90,7 @@ main { max-width: 1170px; margin: 2.5rem auto; padding: 0 1.25rem; }
   main { margin: 1rem auto; }
   .workspace { grid-template-columns: 1fr; }
   .workspace aside { border-right: 0; border-bottom: 1px solid var(--line); }
-  .rooms { max-height: 9.5rem; overflow: auto; }
+  .rooms { max-height: 12rem; overflow: auto; }
   .room-header, .composer, .messages, .membership-tools { padding-inline: 0.85rem; }
   .signin { padding: 1.35rem; }
 }

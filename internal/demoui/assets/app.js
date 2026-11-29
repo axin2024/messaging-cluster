@@ -5,6 +5,7 @@ const login = byID("login-form");
 const composer = byID("composer");
 const connection = byID("connection");
 const markRead = byID("mark-read");
+const muteRoom = byID("mute-room");
 let current;
 
 function element(tag, value, className) {
@@ -101,23 +102,41 @@ async function collection(session, path, gaps) {
   return items;
 }
 
+function activityKey(utcTime) {
+  const [whole, fraction = ""] = utcTime.slice(0, -1).split(".");
+  return `${whole}.${fraction.padEnd(6, "0")}`;
+}
+
 async function update(session) {
   const [rooms, inbox] = await Promise.all([collection(session, "/v1/conversations"), collection(session, "/v1/inbox")]);
   if (current !== session) return;
   const summaries = new Map(inbox.map((item) => [item.conversation_id, item]));
   const selected = session.selected;
   const room = rooms.find((item) => item.id === selected);
-  byID("rooms").replaceChildren(...rooms.map((item) => {
+  const list = byID("rooms");
+  const focusedRoom = list.contains(document.activeElement) ? document.activeElement.dataset.roomId : null;
+  const ordered = rooms.map((item) => {
+    const summary = summaries.get(item.id);
+    return { item, summary, activity: activityKey(summary?.last_activity_at || item.created_at) };
+  });
+  ordered.sort((left, right) => right.activity.localeCompare(left.activity) || right.item.id - left.item.id);
+  list.replaceChildren(...ordered.map(({ item, summary }) => {
     const li = document.createElement("li");
     const button = element("button", title(item, session.profile.user_id));
     button.type = "button";
+    button.dataset.roomId = String(item.id);
     button.setAttribute("aria-current", String(item.id === selected));
-    const summary = summaries.get(item.id);
-    if (summary) button.append(element("small", `最新序号 ${summary.high_seq} · 已读 ${summary.read_seq}`));
+    if (summary) {
+      const states = element("small", "", "room-statuses");
+      states.append(element("span", summary.muted ? "已静音" : "未静音"),
+        element("span", summary.has_unread ? "有未读" : "无未读", summary.has_unread ? "room-unread" : ""));
+      button.append(states, element("small", `最新序号 ${summary.high_seq} · 已读 ${summary.read_seq}`));
+    }
     action(button, () => selectRoom(session, item.id));
     li.append(button);
     return li;
   }));
+  if (focusedRoom) list.querySelector(`[data-room-id="${focusedRoom}"]`)?.focus({ preventScroll: true });
   byID("empty").hidden = Boolean(room);
   byID("opened").hidden = !room;
   if (!room) return;
@@ -142,6 +161,8 @@ async function update(session) {
   byID("membership-tools").hidden = room.kind !== "group";
   session.read = read.read_seq;
   markRead.disabled = session.markingRead || high <= session.read;
+  muteRoom.setAttribute("aria-pressed", String(Boolean(entry?.muted)));
+  muteRoom.disabled = !entry || session.mutingRooms.has(selected);
   renderMessages(session, messages);
 }
 
@@ -175,6 +196,7 @@ function selectRoom(session, id) {
     byID("messages").replaceChildren();
     byID("room-name").textContent = "正在同步";
     byID("room-state").textContent = "";
+    muteRoom.disabled = true;
     byID("opened").hidden = true;
   }
   return refresh(session);
@@ -269,7 +291,7 @@ async function connect(session) {
 bindForm(login, async (data) => {
   const credentials = Object.fromEntries(data);
   const { token, session: profile } = await json(null, "/v1/sessions", "POST", credentials);
-  const session = { token, profile, selected: 0, high: 0, read: 0, markingRead: false, activeSends: new Set() };
+  const session = { token, profile, selected: 0, high: 0, read: 0, markingRead: false, activeSends: new Set(), mutingRooms: new Set() };
   current = session;
   login.elements.password.value = "";
   byID("signin").hidden = true;
@@ -473,6 +495,26 @@ markRead.addEventListener("click", async () => {
   } finally {
     session.markingRead = false;
     if (current === session) markRead.disabled = session.high <= session.read;
+  }
+});
+
+muteRoom.addEventListener("click", async () => {
+  const session = current;
+  const selected = session?.selected;
+  if (!selected || session.mutingRooms.has(selected)) return;
+  const muted = muteRoom.getAttribute("aria-pressed") !== "true";
+  session.mutingRooms.add(selected);
+  muteRoom.disabled = true;
+  feedback();
+  try {
+    const receipt = await json(session, `${base(selected)}/mute`, "PUT", { muted });
+    if (current === session && session.selected === selected) muteRoom.setAttribute("aria-pressed", String(receipt.muted));
+    await refresh(session);
+  } catch (error) {
+    if (current === session) feedback(error.message);
+  } finally {
+    session.mutingRooms.delete(selected);
+    if (current === session && session.selected === selected) muteRoom.disabled = false;
   }
 });
 

@@ -11,6 +11,12 @@ type ReadState struct {
 	Unread uint64 `json:"unread"`
 }
 
+const unreadMessages = `FROM messages AS m
+	WHERE m.conversation_id = i.conversation_id AND m.seq >= c.retained_from_seq
+	AND m.retracted_at IS NULL
+	AND m.seq > COALESCE(r.seq, 0) AND m.seq <= i.high_seq AND m.sender_id <> i.user_id
+	AND ` + messageVisibleToUser
+
 // AcknowledgeSync is an explicit checkpoint after the client stores the returned
 // page and any expiration gaps. Fetching a page alone never moves the checkpoint.
 func (s *Store) AcknowledgeSync(ctx context.Context, session Session, id, seq uint64) (uint64, error) {
@@ -74,12 +80,33 @@ func (s *Store) setPosition(ctx context.Context, session Session, id, seq uint64
 	return seq, tx.Commit()
 }
 
+func (s *Store) SetConversationMuted(ctx context.Context, session Session, id uint64, muted bool) error {
+	tx, err := s.beginConversationWrite(ctx, session)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var previous bool
+	err = tx.QueryRowContext(ctx, `SELECT muted FROM inbox WHERE `+membershipScope+` FOR UPDATE`,
+		session.TenantID, session.AppID, id, session.UserID).Scan(&previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if muted != previous {
+		_, err = tx.ExecContext(ctx, `UPDATE inbox SET muted = ? WHERE `+membershipScope,
+			muted, session.TenantID, session.AppID, id, session.UserID)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ReadState(ctx context.Context, session Session, id uint64) (ReadState, error) {
-	query := `SELECT COALESCE(r.seq, 0), (SELECT COUNT(*) FROM messages AS m
-			WHERE m.conversation_id = i.conversation_id AND m.seq >= c.retained_from_seq
-			AND m.retracted_at IS NULL
-			AND m.seq > COALESCE(r.seq, 0) AND m.seq <= i.high_seq AND m.sender_id <> i.user_id
-			AND ` + messageVisibleToUser + `)
+	query := `SELECT COALESCE(r.seq, 0), (SELECT COUNT(*) ` + unreadMessages + `)
 		FROM inbox AS i JOIN conversations AS c ON c.id = i.conversation_id
 		LEFT JOIN read_state AS r ON r.tenant_id = i.tenant_id AND r.app_id = i.app_id AND r.user_id = i.user_id AND r.conversation_id = i.conversation_id
 		WHERE i.tenant_id = ? AND i.app_id = ? AND i.user_id = ? AND i.conversation_id = ?`

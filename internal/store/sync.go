@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 type InboxEntry struct {
-	ConversationID uint64 `json:"conversation_id"`
-	HighSeq        uint64 `json:"high_seq"`
-	SyncSeq        uint64 `json:"sync_seq"`
-	ReadSeq        uint64 `json:"read_seq"`
+	ConversationID uint64    `json:"conversation_id"`
+	HighSeq        uint64    `json:"high_seq"`
+	SyncSeq        uint64    `json:"sync_seq"`
+	ReadSeq        uint64    `json:"read_seq"`
+	LastActivityAt time.Time `json:"last_activity_at"`
+	Muted          bool      `json:"muted"`
+	HasUnread      bool      `json:"has_unread"`
 }
 
 type SequenceRange struct {
@@ -42,12 +46,14 @@ func advanceInboxForMessage(ctx context.Context, tx *sql.Tx, scope Scope, id, se
 }
 
 func (s *Store) Inbox(ctx context.Context, session Session, after uint64) ([]InboxEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.conversation_id, i.high_seq, COALESCE(sc.seq, 0), COALESCE(r.seq, 0)
-		FROM inbox AS i
+	rows, err := s.db.QueryContext(ctx, `SELECT i.conversation_id, i.high_seq, COALESCE(sc.seq, 0), COALESCE(r.seq, 0),
+		COALESCE(latest.created_at, c.created_at), i.muted, EXISTS (SELECT 1 `+unreadMessages+`)
+		FROM inbox AS i JOIN conversations AS c ON c.id = i.conversation_id
+		LEFT JOIN messages AS latest ON latest.conversation_id = i.conversation_id AND latest.seq = i.high_seq
 		LEFT JOIN sync_cursors AS sc ON sc.conversation_id = i.conversation_id AND sc.device_id = ?
 		LEFT JOIN read_state AS r ON r.tenant_id = i.tenant_id AND r.app_id = i.app_id AND r.user_id = i.user_id AND r.conversation_id = i.conversation_id
 		WHERE i.tenant_id = ? AND i.app_id = ? AND i.user_id = ? AND i.conversation_id > ?
-		ORDER BY i.conversation_id LIMIT 50`, session.DeviceID, session.TenantID, session.AppID, session.UserID, after)
+		ORDER BY i.conversation_id LIMIT 50`, session.UserID, session.DeviceID, session.TenantID, session.AppID, session.UserID, after)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +61,8 @@ func (s *Store) Inbox(ctx context.Context, session Session, after uint64) ([]Inb
 	items := make([]InboxEntry, 0)
 	for rows.Next() {
 		var entry InboxEntry
-		if err := rows.Scan(&entry.ConversationID, &entry.HighSeq, &entry.SyncSeq, &entry.ReadSeq); err != nil {
+		if err := rows.Scan(&entry.ConversationID, &entry.HighSeq, &entry.SyncSeq, &entry.ReadSeq,
+			&entry.LastActivityAt, &entry.Muted, &entry.HasUnread); err != nil {
 			return nil, err
 		}
 		items = append(items, entry)

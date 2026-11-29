@@ -28,6 +28,24 @@ func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, result)
 }
 
+func (s *Server) muteConversation(w http.ResponseWriter, r *http.Request, session store.Session, id uint64) {
+	var input struct {
+		Muted *bool `json:"muted"`
+	}
+	if !read(w, r, &input) {
+		return
+	}
+	if input.Muted == nil {
+		problem(w, http.StatusBadRequest, "invalid_mute_state")
+		return
+	}
+	if err := s.store.SetConversationMuted(r.Context(), session, id, *input.Muted); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	write(w, http.StatusOK, input)
+}
+
 func (s *Server) sync(w http.ResponseWriter, r *http.Request, session store.Session, id uint64) {
 	if r.URL.Query().Has("after") {
 		after, ok := afterCursor(w, r)

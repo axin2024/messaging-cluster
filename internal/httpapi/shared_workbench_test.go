@@ -55,12 +55,18 @@ func checkSharedWorkbench(t *testing.T, width int) {
 	for seq := 1; seq <= 2; seq++ {
 		f.check(t, "POST", groupPath+"/messages", buyer.Token, syncTestMessage(seq), http.StatusCreated, nil)
 	}
+	var activityGroup store.Conversation
+	f.check(t, "POST", "/v1/conversations/group", buyer.Token, map[string]string{
+		"title": "活动排序样例", "history_policy": "since_join",
+	}, http.StatusCreated, &activityGroup)
+	f.check(t, "PUT", fmt.Sprintf("/v1/conversations/%d/members/%d", activityGroup.ID, receiver.Session.UserID), buyer.Token,
+		map[string]string{"role": "member"}, http.StatusOK, nil)
 	input, err := json.Marshal(map[string]any{
 		"host_origin": hostHTTP.URL, "peer_origin": peerHTTP.URL, "password": messageTestPassword,
 		"host_tenant": buyerTenant, "host_admin": buyerAdmin, "host_user": buyer.Session.UserID,
 		"peer_tenant": supplierTenant, "peer_admin": supplierAdmin, "peer_user": supplier.Session.UserID,
 		"other_buyer": otherBuyer.Session.UserID, "width": width,
-		"read_group": group.ID, "read_sender": buyer.Token,
+		"read_group": group.ID, "read_sender": buyer.Token, "activity_group": activityGroup.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -94,10 +100,11 @@ func checkSharedWorkbench(t *testing.T, width int) {
 		SharedRead          uint64 `json:"shared_read_before_phone_sync"`
 		DeviceSync          uint64 `json:"phone_sync_before_reconnect"`
 		RetractedAttachment uint64 `json:"retracted_attachment_seq"`
+		InboxOverview       bool   `json:"inbox_overview_verified"`
 	}
 	if err = json.Unmarshal(output, &browser); err != nil || browser.Link == 0 || browser.Channel == 0 || browser.Seq == 0 ||
 		browser.AuthorizationsSeen != 3 || browser.SessionScopes != 2 || browser.SharedRead != 3 || browser.DeviceSync != 2 ||
-		browser.RetractedAttachment != 4 {
+		browser.RetractedAttachment != 4 || !browser.InboxOverview {
 		t.Fatalf("invalid browser evidence: %s, %v", output, err)
 	}
 	db, err := sql.Open("mysql", dsn)

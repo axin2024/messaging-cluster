@@ -41,7 +41,10 @@
         <div id="opened" class="opened" hidden>
           <header class="room-header">
             <div><h2 id="room-name"></h2><p id="room-state"></p><p id="account-read"></p><p id="device-sync"></p></div>
-            <button type="button" id="mark-read">标为已读</button>
+            <div class="room-actions">
+              <button type="button" id="mark-read">标为已读</button>
+              <button type="button" id="mute-room" aria-pressed="false">会话静音</button>
+            </div>
           </header>
           <form id="add-member" class="inline-form member-form" hidden>
             <label class="sr-only" for="member">成员用户 ID</label><input id="member" name="user_id" inputmode="numeric" pattern="[0-9]+" placeholder="成员用户 ID" required>

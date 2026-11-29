@@ -98,6 +98,7 @@ func New(storage *store.Store, cluster *gateway.Gateway, blobs media.Blobs, logg
 	routes.HandleFunc("PUT /v1/attachments/{attachment}/content", s.uploadAttachment)
 	routes.HandleFunc("GET /v1/attachment-content", s.attachmentContent)
 	routes.HandleFunc("GET /v1/inbox", s.inbox)
+	routes.HandleFunc("PUT /v1/conversations/{id}/mute", s.conversationRoute(s.muteConversation))
 	routes.HandleFunc("GET /v1/conversations/{id}/sync", s.conversationRoute(s.sync))
 	routes.HandleFunc("PUT /v1/conversations/{id}/sync", s.conversationRoute(s.acknowledgeSync))
 	routes.HandleFunc("GET /v1/conversations/{id}/read", s.conversationRoute(s.readState))

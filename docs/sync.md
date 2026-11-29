@@ -4,7 +4,8 @@
 
 | 请求 | 结果 |
 |---|---|
-| `GET /v1/inbox` | 按会话标识分页返回信箱。`high_seq` 是账号最后有权查看的消息序号，`sync_seq` 是当前设备确认的同步位置，`read_seq` 是账号共享的已读位置。 |
+| `GET /v1/inbox` | 按会话标识分页返回信箱。`high_seq` 是账号最后有权查看的消息序号，`sync_seq` 是当前设备确认的同步位置，`read_seq` 是账号共享的已读位置。`last_activity_at` 取最近可见消息的时间，空会话取会话创建时间。`muted` 与 `has_unread` 分别表示当前账号的静音偏好和未读状态。 |
+| `PUT /v1/conversations/{id}/mute` | 提交 `{"muted":true}` 更新本账号的会话静音偏好，所有设备可从信箱读回。同一会话中的其它账号各自保留偏好。 |
 | `GET /v1/conversations/{id}/sync` | 从设备确认的位置续拉，支持用 `after` 指定起点。`limit` 默认 50，上限 100。 |
 | `PUT /v1/conversations/{id}/sync` | 提交 `{"seq":42}` 确认当前设备已存好的位置。其它设备保留各自的同步位置。 |
 | `GET /v1/conversations/{id}/read` | 查询账号共享的 `read_seq` 和当前未读数量。本人发送的消息不计入未读。 |

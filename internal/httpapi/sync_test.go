@@ -75,15 +75,28 @@ func TestOfflineSyncAndReadAcrossGatewaysOnMySQL(t *testing.T) {
 	if !retry.Duplicate || retry.Message.Seq != 41 {
 		t.Fatalf("retry did not resolve the unread receipt: %+v", retry)
 	}
-	f2.check(t, "POST", messagePath, sender.Token, syncTestMessage(42), http.StatusCreated, nil)
+	var latest store.MessageReceipt
+	f2.check(t, "POST", messagePath, sender.Token, syncTestMessage(42), http.StatusCreated, &latest)
 	_, current := dialGateway(t, second.URL, phone.Token, "")
 	if current.Epoch != earlier.Epoch+1 || current.Node.ID == earlier.Node.ID {
 		t.Fatalf("phone did not reconnect across gateways: %+v -> %+v", earlier, current)
 	}
 	var inbox page[store.InboxEntry]
 	getFromGateway(t, second, "/v1/inbox", phone.Token, &inbox)
-	if len(inbox.Items) != 1 || inbox.Items[0] != (store.InboxEntry{ConversationID: group.ID, HighSeq: 42, SyncSeq: 40, ReadSeq: 40}) {
+	if len(inbox.Items) != 1 || inbox.Items[0] != (store.InboxEntry{ConversationID: group.ID, HighSeq: 42,
+		SyncSeq: 40, ReadSeq: 40, LastActivityAt: latest.Message.CreatedAt, HasUnread: true}) {
 		t.Fatalf("phone inbox did not retain its positions: %+v", inbox.Items)
+	}
+	mutePath := base + "/mute"
+	f2.check(t, "PUT", mutePath, phone.Token, map[string]bool{}, http.StatusBadRequest, nil)
+	f2.check(t, "PUT", mutePath, phone.Token, map[string]bool{"muted": true}, http.StatusOK, nil)
+	f2.check(t, "PUT", mutePath, phone.Token, map[string]bool{"muted": true}, http.StatusOK, nil)
+	foreignTenant, foreignAdmin := messageTestApp(t, storage)
+	outsider := messageTestUser(t, f2, foreignTenant, foreignAdmin, "external")
+	f2.check(t, "PUT", mutePath, outsider.Token, map[string]bool{"muted": true}, http.StatusNotFound, nil)
+	getFromGateway(t, second, "/v1/inbox", sender.Token, &inbox)
+	if len(inbox.Items) != 1 || inbox.Items[0].Muted {
+		t.Fatalf("receiver mute leaked to sender: %+v", inbox.Items)
 	}
 	var messages store.SyncPage
 	getFromGateway(t, second, syncPath+"?limit=1", phone.Token, &messages)
@@ -98,13 +111,22 @@ func TestOfflineSyncAndReadAcrossGatewaysOnMySQL(t *testing.T) {
 	assertSyncPage(t, messages, 42, false)
 	f2.check(t, "PUT", syncPath, phone.Token, checkpoint(39), http.StatusOK, nil)
 	getFromGateway(t, second, "/v1/inbox", desktop.Token, &inbox)
-	if len(inbox.Items) != 1 || inbox.Items[0].SyncSeq != 35 {
+	if len(inbox.Items) != 1 || inbox.Items[0].SyncSeq != 35 || !inbox.Items[0].Muted || !inbox.Items[0].HasUnread {
 		t.Fatalf("sync acknowledgement leaked to another device: %+v", inbox.Items)
 	}
 
 	assertReadState(t, f2, readPath, desktop.Token, 40, 2)
 	f2.check(t, "PUT", readPath, phone.Token, checkpoint(42), http.StatusOK, nil)
 	assertReadState(t, f2, readPath, desktop.Token, 42, 0)
+	getFromGateway(t, second, "/v1/inbox", desktop.Token, &inbox)
+	if len(inbox.Items) != 1 || !inbox.Items[0].Muted || inbox.Items[0].HasUnread {
+		t.Fatalf("marking read changed the mute preference: %+v", inbox.Items)
+	}
+	f2.check(t, "PUT", mutePath, desktop.Token, map[string]bool{"muted": false}, http.StatusOK, nil)
+	getFromGateway(t, second, "/v1/inbox", phone.Token, &inbox)
+	if len(inbox.Items) != 1 || inbox.Items[0].Muted || inbox.Items[0].ReadSeq != 42 {
+		t.Fatalf("unmute changed another device's read state: %+v", inbox.Items)
+	}
 	f2.check(t, "PUT", readPath, desktop.Token, checkpoint(40), http.StatusOK, nil)
 	assertReadState(t, f2, readPath, phone.Token, 42, 0)
 	f2.check(t, "PUT", readPath, desktop.Token, checkpoint(43), http.StatusForbidden, nil)

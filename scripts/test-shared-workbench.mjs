@@ -215,6 +215,51 @@ async function checkAttachmentRetraction() {
   }
 }
 
+async function checkInboxOverview() {
+  const page = await ordinaryPage(fixture.peer_origin);
+  const list = page.getByRole("list", {name: "会话列表"});
+  const reading = list.getByRole("button", {name: /阅读位置样例/});
+  const activity = list.getByRole("button", {name: /活动排序样例/});
+  const path = `/v1/conversations/${fixture.activity_group}`;
+  const send = async (group, clientID, note) => {
+    const response = await page.request.post(`${fixture.host_origin}/v1/conversations/${group}/messages`, {
+      headers: {Authorization: `Bearer ${fixture.read_sender}`}, data: {client_id: clientID, body: note},
+    });
+    assert.equal(response.status(), 201, await response.text());
+  };
+  const expectFirst = async (title) => {
+    await list.getByRole("button").first().and(list.getByRole("button", {name: new RegExp(title)})).waitFor();
+  };
+  try {
+    await loginOrdinary(page, fixture.host_tenant, "receiver", "inbox-activity");
+    await page.locator("#connection[data-state=on]").waitFor();
+    await activity.getByText("无未读", {exact: true}).waitFor();
+    await expectFirst("阅读位置样例");
+    await send(fixture.activity_group, "inbox-stock-arrived", "库存交接到货");
+    await activity.getByText("有未读", {exact: true}).waitFor();
+    await expectFirst("活动排序样例");
+    await keyboard(page, activity, "Enter");
+    const mute = page.getByRole("button", {name: "会话静音"});
+    await interact(page, "PUT", `${path}/mute`, 200, () => keyboard(page, mute, "Enter"));
+    await activity.getByText("已静音", {exact: true}).waitFor();
+    await activity.getByText("有未读", {exact: true}).waitFor();
+    assert.equal(await mute.getAttribute("aria-pressed"), "true");
+    assert.ok(await activity.evaluate(node => node.getBoundingClientRect().top >= node.closest("ul").getBoundingClientRect().top));
+    await capture(page, "inbox-muted-unread");
+    await interact(page, "PUT", `${path}/read`, 200, () => keyboard(page, page.locator("#mark-read"), "Enter"));
+    await activity.getByText("无未读", {exact: true}).waitFor();
+    await activity.getByText("已静音", {exact: true}).waitFor();
+    await send(fixture.read_group, "inbox-shift-arrived", "换班交接到货");
+    await reading.getByText("有未读", {exact: true}).waitFor();
+    await expectFirst("阅读位置样例");
+    await capture(page, "inbox-latest-activity");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    return true;
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function adminPage(origin, token) {
   const page = await workbench(origin);
   await keyboard(page, page.locator("#admin-mode"), "Enter");
@@ -265,6 +310,7 @@ try {
   const sessionScopes = await checkDeviceScopes();
   const offlinePhone = await checkReadPositions();
   const retractedAttachmentSeq = await checkAttachmentRetraction();
+  const inboxOverview = await checkInboxOverview();
   const [host, peer] = await Promise.all([
     adminPage(fixture.host_origin, fixture.host_admin),
     adminPage(fixture.peer_origin, fixture.peer_admin),
@@ -528,6 +574,7 @@ try {
     session_scopes_verified: sessionScopes,
     shared_read_before_phone_sync: offlinePhone.read_seq, phone_sync_before_reconnect: offlinePhone.sync_seq,
     retracted_attachment_seq: retractedAttachmentSeq,
+    inbox_overview_verified: inboxOverview,
     offline_sequences: missedSeqs, anchored_sequence: Number(reading[0]), viewport_width: width, retried_sequence: originallyCommitted,
   }));
 } finally {
