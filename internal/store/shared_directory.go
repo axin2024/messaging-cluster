@@ -77,18 +77,25 @@ func (s *Store) MemberProjectLinks(ctx context.Context, session Session, after u
 	return items, tx.Commit()
 }
 
-func (s *Store) AdminSharedSpaces(ctx context.Context, actor Scope, after uint64) ([]SharedSpace, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,space_key,title,purpose,policy_rev FROM shared_spaces
-		WHERE host_tenant=? AND host_app=? AND id>? ORDER BY id LIMIT 100`, actor.TenantID, actor.AppID, after)
+type AdminSpaceSummary struct {
+	SharedSpace
+	HostTenant string `json:"host_tenant_key"`
+	HostApp    string `json:"host_app_key"`
+}
+
+func (s *Store) AdminSharedSpaces(ctx context.Context, actor Scope, after uint64) ([]AdminSpaceSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id,s.space_key,s.title,s.purpose,s.policy_rev,t.tenant_key,a.app_key
+		FROM shared_spaces s JOIN tenants t ON t.id=s.host_tenant JOIN applications a ON a.id=s.host_app
+		WHERE s.host_tenant=? AND s.host_app=? AND s.id>? ORDER BY s.id LIMIT 100`, actor.TenantID, actor.AppID, after)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []SharedSpace{}
+	items := []AdminSpaceSummary{}
 	for rows.Next() {
-		var item SharedSpace
+		var item AdminSpaceSummary
 		item.Host = actor
-		if err = rows.Scan(&item.ID, &item.Key, &item.Title, &item.Purpose, &item.PolicyRev); err != nil {
+		if err = rows.Scan(&item.ID, &item.Key, &item.Title, &item.Purpose, &item.PolicyRev, &item.HostTenant, &item.HostApp); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

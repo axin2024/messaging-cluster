@@ -87,6 +87,9 @@ summary { font-weight: 650; cursor: pointer; }
 .thread .timeline { max-height: 28vh; }
 .proof { border-inline-start: .2rem solid var(--accent); margin: .6rem 0; padding: .5rem .65rem; background: #f1f5fa; overflow-wrap: anywhere; }
 .proof code, .audit code { font: .82rem/1.5 ui-monospace, Consolas, monospace; }
+.invite-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .65rem; }
+.invite-facts dt { color: var(--muted); }
+.invite-facts dd { margin: 0; overflow-wrap: anywhere; }
 #legacy-preview { white-space: pre-wrap; }
 .audit { max-height: 22rem; overflow: auto; }
 

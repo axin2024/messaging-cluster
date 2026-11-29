@@ -1,6 +1,6 @@
 import { $, absoluteDate, action, displayDate, element, feedback, form, identifier, json, key, list, localDate, request, rowButton, saveResponse } from "./project-common.js";
 
-const admin = { token: "", links: [], project: null, archive: null, preview: null };
+const admin = { token: "", links: [], spaces: [], project: null, archive: null, preview: null };
 const states = { active: "有效", frozen: "冻结", closed: "已关闭", pending: "待签认", expired: "已到期" };
 const archiveStates = { queued: "待生成", ready: "已生成", failed: "生成失败", invalidated: "凭证已失效", expired: "已到期" };
 const events = {
@@ -28,14 +28,33 @@ function renderAdminLinks() {
   )), "签认后会在这里显示合作关系。");
 }
 
+function invitationFacts(target, entries) {
+  target.replaceChildren(...entries.flatMap(([label, value]) => [element("dt", label), element("dd", value)]));
+}
+
+function inviteTerms({ scope, share_history, seat_limit, retention_days, expires_at, accept_before }) {
+  return [
+    ["共享范围", scope.includes("thread:write") ? "读取项目，发布消息与线程" : "读取项目"],
+    ["历史起点", share_history ? "可共享加入前的历史，须双方同意" : "加入后的历史"],
+    ["访客席位", String(seat_limit)],
+    ["消息保留", retention_days === "" ? "待填写" : Number(retention_days) ? `${retention_days} 天` : "合作期限内"],
+    ["签认截止", accept_before ? displayDate(accept_before) : "待填写"],
+    ["合作到期", expires_at ? displayDate(expires_at) : "待填写"],
+  ];
+}
+
 function invitationCard(invite) {
   const row = element("article", "");
   row.append(element("h3", `${invite.title} · ${states[invite.status]}`));
-  row.append(element("p", invite.purpose));
-  row.append(element("small", `${invite.host_tenant_key}/${invite.host_app_key} · 席位 ${invite.seat_limit} · 合作到期 ${displayDate(invite.expires_at)}`));
-  row.append(element("small", invite.retention_days ? `消息保留 ${invite.retention_days} 天` : "按合作期限控制访问"));
+  const facts = element("dl", "", "invite-facts");
+  invitationFacts(facts, [
+    ["对方组织与应用", `${invite.host_tenant_key}/${invite.host_app_key}`],
+    ["本方组织与应用", `${invite.peer_tenant_key}/${invite.peer_app_key}`],
+    ["合作用途", invite.purpose], ...inviteTerms(invite),
+  ]);
+  row.append(facts);
   if (invite.status !== "pending") return row;
-  row.append(element("small", `签认截止 ${displayDate(invite.accept_before)} · 政策修订 ${invite.policy_rev}`));
+  row.append(element("small", `政策修订 ${invite.policy_rev}`));
   const write = element("input", "");
   write.type = "checkbox";
   write.checked = invite.scope.includes("thread:write");
@@ -65,8 +84,10 @@ async function refreshAdmin(selected = admin.project?.link_id) {
   ]);
   if (token !== admin.token) return;
   const currentSpace = $("invite-spaces").value;
+  admin.spaces = spaces.items;
   $("invite-spaces").replaceChildren(...spaces.items.map((space) => selectLabel(`${space.title} · #${space.space_id}`, space.space_id)));
   if (spaces.items.some((space) => String(space.space_id) === currentSpace)) $("invite-spaces").value = currentSpace;
+  renderInvitePreview();
   list($("admin-invitations"), inbox.items.map(invitationCard), "暂未收到合作邀请。");
   admin.links = links.items;
   const project = admin.links.find((link) => link.link_id === selected);
@@ -231,7 +252,12 @@ form("admin-login", async (data) => {
 });
 
 action($("admin-logout"), () => {
-  Object.assign(admin, { token: "", links: [], project: null, archive: null, preview: null });
+  Object.assign(admin, { token: "", links: [], spaces: [], project: null, archive: null, preview: null });
+  inviteForm.reset();
+  $("invite-spaces").replaceChildren();
+  $("admin-invitations").replaceChildren();
+  setInviteDates();
+  renderInvitePreview();
   $("admin-workspace").hidden = true;
   $("admin-login").hidden = false;
   $("grant-proof").hidden = true;
@@ -265,12 +291,40 @@ form("create-space", async (data) => {
   $("create-space").reset();
   await refreshAdmin();
   $("invite-spaces").value = String(space.space_id);
+  renderInvitePreview();
   feedback(`空间 #${space.space_id} 已创建。`);
 });
 
 const inviteForm = $("invite");
-inviteForm.elements.accept_before.value = localDate(Date.now() + 24 * 60 * 60 * 1000);
-inviteForm.elements.expires_at.value = localDate(Date.now() + 30 * 24 * 60 * 60 * 1000);
+function setInviteDates() {
+  inviteForm.elements.accept_before.value = localDate(Date.now() + 24 * 60 * 60 * 1000);
+  inviteForm.elements.expires_at.value = localDate(Date.now() + 30 * 24 * 60 * 60 * 1000);
+}
+
+function renderInvitePreview() {
+  const fields = inviteForm.elements;
+  const space = admin.spaces.find(item => String(item.space_id) === fields.space.value);
+  const preview = $("invite-preview");
+  preview.hidden = !space;
+  if (!space) {
+    preview.replaceChildren();
+    return;
+  }
+  const peer = [fields.peer_tenant.value.trim(), fields.peer_app.value.trim()];
+  invitationFacts(preview, [
+    ["本方组织与应用", `${space.host_tenant_key}/${space.host_app_key}`],
+    ["对方组织与应用", peer.every(Boolean) ? peer.join("/") : "待填写"],
+    ["合作用途", space.purpose], ...inviteTerms({
+      scope: fields.thread.checked ? ["project:read", "thread:write"] : ["project:read"],
+      share_history: fields.history.checked, seat_limit: fields.seat_limit.value || "待填写",
+      retention_days: fields.retention_days.value, expires_at: fields.expires_at.value,
+      accept_before: fields.accept_before.value,
+    }),
+  ]);
+}
+
+setInviteDates();
+inviteForm.addEventListener("input", renderInvitePreview);
 form("invite", async (data) => {
   const space = identifier(data.get("space"));
   const input = { peer_tenant: data.get("peer_tenant"), peer_app: data.get("peer_app"), seat_limit: identifier(data.get("seat_limit")),

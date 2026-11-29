@@ -118,11 +118,34 @@ try {
   await keyboard(host, host.locator("summary").filter({ hasText: /^邀请合作组织$/ }), "Enter");
   await fields(host, "#invite", { peer_tenant: fixture.peer_tenant });
   await host.locator(`#invite-spaces option[value="${spaceID}"]`).waitFor({ state: "attached" });
-  await interact(host, "POST", `/v1/admin/shared-spaces/${spaceID}/invitations`, 201, () => keyboard(host, host.locator("#invite button"), "Enter"));
+  const offerPreview = host.locator("#invite-preview");
+  await offerPreview.getByText(`${fixture.host_tenant}/dispatch`, { exact: true }).waitFor();
+  await offerPreview.getByText(`${fixture.peer_tenant}/dispatch`, { exact: true }).waitFor();
+  await offerPreview.getByText("验证采购文件的授权与撤回", { exact: true }).waitFor();
+  const writeScope = host.locator("#invite [name=thread]");
+  await keyboard(host, writeScope, "Space");
+  await offerPreview.getByText("读取项目", { exact: true }).waitFor();
+  await keyboard(host, writeScope, "Space");
+  await offerPreview.getByText("读取项目，发布消息与线程", { exact: true }).waitFor();
+  await offerPreview.getByText("加入后的历史", { exact: true }).waitFor();
+  await capture(host, "invitation-preview");
+  const offered = await interact(host, "POST", `/v1/admin/shared-spaces/${spaceID}/invitations`, 201, () => keyboard(host, host.locator("#invite button"), "Enter"));
+  const offer = await offered.json();
+  assert.deepEqual(offer.scope, ["project:read", "thread:write"]);
+  assert.ok(Date.parse(offer.expires_at) > Date.parse(offer.accept_before));
   await keyboard(peer, peer.locator("#admin-refresh"), "Enter");
+  const incoming = peer.locator("#admin-invitations article");
+  for (const value of [`${fixture.host_tenant}/dispatch`, `${fixture.peer_tenant}/dispatch`, "验证采购文件的授权与撤回",
+    "读取项目，发布消息与线程", "加入后的历史", "合作到期", "签认截止"]) {
+    await incoming.getByText(value, { exact: true }).waitFor();
+  }
+  await capture(peer, "incoming-invitation");
   const signed = await interact(peer, "POST", new RegExp(`^/shared-spaces/${spaceID}/partners/\\d+/accept$`), 200,
     () => keyboard(peer, peer.locator("#admin-invitations").getByRole("button", { name: "签认邀请" }), "Enter"));
-  const { link_id: linkID } = await signed.json();
+  const relation = await signed.json();
+  const { link_id: linkID } = relation;
+  assert.equal(relation.invitation_id, offer.invitation_id);
+  assert.equal(relation.expires_at, offer.expires_at);
   await keyboard(host, host.locator("#admin-refresh"), "Enter");
   await keyboard(host, host.locator("#admin-links button"), "Enter");
   await keyboard(host, host.locator("#channel-controls summary"), "Enter");

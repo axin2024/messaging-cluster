@@ -59,6 +59,8 @@ type IncomingInvitation struct {
 	Host       Scope  `json:"host"`
 	HostTenant string `json:"host_tenant_key"`
 	HostApp    string `json:"host_app_key"`
+	PeerTenant string `json:"peer_tenant_key"`
+	PeerApp    string `json:"peer_app_key"`
 	Title      string `json:"title"`
 	Purpose    string `json:"purpose"`
 	Status     string `json:"status"`
@@ -66,9 +68,10 @@ type IncomingInvitation struct {
 
 func (s *Store) IncomingInvitations(ctx context.Context, peer Scope, after uint64) ([]IncomingInvitation, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.id,i.space_id,i.policy_rev,i.seat_limit,i.offered_scope,i.share_history,i.retention_days,i.accept_before,i.project_ends_at,
-		s.host_tenant,s.host_app,t.tenant_key,a.app_key,s.title,s.purpose,CASE WHEN l.state='closed' THEN 'closed' WHEN i.project_ends_at<=UTC_TIMESTAMP(6) THEN 'expired'
+	s.host_tenant,s.host_app,t.tenant_key,a.app_key,pt.tenant_key,pa.app_key,s.title,s.purpose,CASE WHEN l.state='closed' THEN 'closed' WHEN i.project_ends_at<=UTC_TIMESTAMP(6) THEN 'expired'
 		WHEN l.id IS NOT NULL THEN l.state WHEN i.accept_before<=UTC_TIMESTAMP(6) THEN 'expired' ELSE 'pending' END
 		FROM partner_invitations i JOIN shared_spaces s ON s.id=i.space_id JOIN tenants t ON t.id=s.host_tenant JOIN applications a ON a.id=s.host_app
+		JOIN tenants pt ON pt.id=i.peer_tenant JOIN applications pa ON pa.id=i.peer_app
 		LEFT JOIN partner_links l ON l.invitation_id=i.id
 		WHERE i.peer_tenant=? AND i.peer_app=? AND i.id>? ORDER BY i.id LIMIT 50`, peer.TenantID, peer.AppID, after)
 	if err != nil {
@@ -81,7 +84,7 @@ func (s *Store) IncomingInvitations(ctx context.Context, peer Scope, after uint6
 		var raw []byte
 		i.Peer = peer
 		if err := rows.Scan(&i.ID, &i.SpaceID, &i.PolicyRev, &i.SeatLimit, &raw, &i.ShareHistory, &i.RetentionDays, &i.AcceptBefore, &i.ExpiresAt,
-			&i.Host.TenantID, &i.Host.AppID, &i.HostTenant, &i.HostApp, &i.Title, &i.Purpose, &i.Status); err != nil {
+			&i.Host.TenantID, &i.Host.AppID, &i.HostTenant, &i.HostApp, &i.PeerTenant, &i.PeerApp, &i.Title, &i.Purpose, &i.Status); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(raw, &i.Scope); err != nil {
