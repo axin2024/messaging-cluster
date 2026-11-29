@@ -114,6 +114,58 @@ async function checkDeviceScopes() {
   }
 }
 
+async function checkConnectionState() {
+  const page = await ordinaryPage(fixture.host_origin);
+  const status = page.locator("#connection");
+  const reload = page.locator("#reload");
+  let rejectSocket = false;
+  let rejected = 0;
+  await page.routeWebSocket("**/v1/gateway", (route) => {
+    if (rejectSocket) {
+      rejected++;
+      route.close({code: 1013, reason: "Test gateway unavailable"});
+    } else {
+      route.connectToServer();
+    }
+  });
+  try {
+    await loginOrdinary(page, fixture.host_tenant, "receiver", "connection-state");
+    await page.locator("#connection[data-state=on]").waitFor();
+    const online = await status.textContent();
+    assert.match(online, /^实时在线 · .+ · 连接代数 \d+$/);
+    await keyboard(page, page.locator("#rooms").getByRole("button", {name: /阅读位置样例/}), "Enter");
+    await page.locator("#messages li .message-meta").nth(1).waitFor();
+    assert.equal(await status.textContent(), online);
+    await capture(page, "connection-online");
+
+    await page.context().setOffline(true);
+    await page.getByText("网络已断开，等待重新连接", {exact: true}).waitFor();
+    await capture(page, "connection-offline");
+    rejectSocket = true;
+    await page.context().setOffline(false);
+    await page.getByText("网络已恢复，可以重新连接", {exact: true}).waitFor();
+    await keyboard(page, reload, "Enter");
+    await page.getByText("实时连接暂不可用，已按需同步", {exact: true}).waitFor();
+    assert.equal(rejected, 1);
+    assert.equal(await page.locator("#messages li .message-meta").count(), 2);
+    assert.equal(await reload.textContent(), "重新连接");
+    await capture(page, "connection-degraded");
+
+    rejectSocket = false;
+    await keyboard(page, reload, "Enter");
+    await page.locator("#connection[data-state=on]").waitFor();
+    const restored = await status.textContent();
+    assert.match(restored, /^实时在线 · .+ · 连接代数 \d+$/);
+    assert.ok(Number(restored.split(" ").at(-1)) > Number(online.split(" ").at(-1)));
+    assert.equal(await page.locator("#messages li .message-meta").count(), 2);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capture(page, "connection-restored");
+    return rejected;
+  } finally {
+    await page.context().close();
+  }
+}
+
 async function checkReadPositions() {
   const [desktop, phone] = await Promise.all([ordinaryPage(fixture.host_origin), ordinaryPage(fixture.peer_origin)]);
   const conversation = `/v1/conversations/${fixture.read_group}`;
@@ -308,6 +360,7 @@ async function readAnchor(page) {
 
 try {
   const sessionScopes = await checkDeviceScopes();
+  await checkConnectionState();
   const offlinePhone = await checkReadPositions();
   const retractedAttachmentSeq = await checkAttachmentRetraction();
   const inboxOverview = await checkInboxOverview();
@@ -456,8 +509,21 @@ try {
   const missedSeqs = [];
   for (const body of missed) missedSeqs.push(await sendText(buyer, messagePath, body));
   await reconnect.context().setOffline(false);
-  await interact(reconnect, "GET", "/v1/shared-projects", 200,
-    () => reconnect.getByRole("button", { name: "重新连接频道", exact: true }).click());
+  let continueBackfill;
+  const backfillPaused = new Promise((resolve) => { continueBackfill = resolve; });
+  await reconnect.route((url) => url.pathname === messagePath, async (route) => {
+    await backfillPaused;
+    await route.continue();
+  }, {times: 1});
+  try {
+    await interact(reconnect, "GET", "/v1/shared-projects", 200,
+      () => reconnect.getByRole("button", { name: "重新连接频道", exact: true }).click());
+    await reconnect.getByText("正在补拉消息…", {exact: true}).waitFor();
+    assert.deepEqual(await readAnchor(reconnect), reading);
+    await capture(reconnect, "catching-up");
+  } finally {
+    continueBackfill();
+  }
   await reconnect.getByRole("button", { name: "2 条新消息，跳到最新" }).waitFor();
   assert.deepEqual(await readAnchor(reconnect), reading);
   assert.equal(await reconnect.locator("#message-body").inputValue(), "供应商未发送的草稿");

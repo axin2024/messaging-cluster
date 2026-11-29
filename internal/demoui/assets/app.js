@@ -4,6 +4,7 @@ const byID = (id) => document.getElementById(id);
 const login = byID("login-form");
 const composer = byID("composer");
 const connection = byID("connection");
+const reload = byID("reload");
 const markRead = byID("mark-read");
 const muteRoom = byID("mute-room");
 let current;
@@ -170,14 +171,18 @@ function refresh(session) {
   session.dirty = true;
   if (!session.refreshing) {
     session.refreshing = (async () => {
+      let synchronized = false;
       while (current === session && session.dirty) {
         session.dirty = false;
         try {
           await update(session);
+          synchronized = true;
         } catch (error) {
+          synchronized = false;
           if (current === session) feedback(error.message);
         }
       }
+      return synchronized;
     })().finally(() => { session.refreshing = null; });
   }
   return session.refreshing;
@@ -247,44 +252,72 @@ async function download(session, message, attachment) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function connectionStatus(state, message) {
+  connection.dataset.state = state;
+  connection.textContent = message;
+  reload.textContent = state === "off" || state === "degraded" ? "重新连接" : "刷新";
+}
+
+function disconnect(session) {
+  session.liveAttempt = null;
+  const socket = session.socket;
+  session.socket = null;
+  socket?.close();
+}
+
+async function recoverWithSync(session) {
+  if (!navigator.onLine) {
+    connectionStatus("off", "网络已断开，等待重新连接");
+    return;
+  }
+  connectionStatus("checking", "实时连接中断，正在补拉消息…");
+  const synchronized = await refresh(session);
+  if (current !== session || session.liveAttempt || !navigator.onLine) return;
+  if (synchronized) {
+    connectionStatus("degraded", "实时连接暂不可用，已按需同步");
+  } else {
+    connectionStatus("off", "消息暂不可用，等待重新连接");
+  }
+}
+
 async function connect(session) {
-  if (connection.dataset.state === "connecting" || session.socket?.readyState === WebSocket.OPEN) return;
-  connection.dataset.state = "connecting";
-  connection.textContent = "正在接入";
+  if (session.liveAttempt || !navigator.onLine) return;
+  const attempt = Symbol();
+  session.liveAttempt = attempt;
+  const active = () => current === session && session.liveAttempt === attempt;
+  connectionStatus("connecting", "正在建立实时连接…");
+  let deadline;
+  const failed = () => {
+    clearTimeout(deadline);
+    if (!active()) return;
+    disconnect(session);
+    recoverWithSync(session);
+  };
+  deadline = setTimeout(failed, 8000);
   try {
     const { ticket } = await json(session, "/v1/gateway/tickets", "POST");
-    if (current !== session) return;
+    if (!active()) return;
     const url = new URL("/v1/gateway", location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url, ["messaging.v1", `ticket.${ticket}`]);
     session.socket = socket;
     socket.addEventListener("message", ({ data }) => {
-      if (current !== session) return;
+      if (!active()) return;
       const frame = JSON.parse(data);
       if (frame.type === "ready") {
-        connection.dataset.state = "on";
-        connection.textContent = `${frame.node.name} · 连接代数 ${frame.connection_epoch}`;
+        clearTimeout(deadline);
+        connectionStatus("on", `实时在线 · ${frame.node.name} · 连接代数 ${frame.connection_epoch}`);
         refresh(session);
       } else if (frame.type === "notification.resync_required") {
-        feedback("正在补拉消息。刷新可重建实时连接。");
-        socket.close();
-        refresh(session);
+        failed();
       } else if (frame.type.startsWith("notification.")) {
         socket.send(JSON.stringify({ type: "notification.ack", delivery_id: frame.delivery_id }));
         refresh(session);
       }
     });
-    socket.addEventListener("close", () => {
-      if (current !== session || socket !== session.socket) return;
-      connection.dataset.state = "off";
-      connection.textContent = "连接已断开";
-    });
-  } catch (error) {
-    if (current === session) {
-      connection.dataset.state = "off";
-      connection.textContent = "连接未建立";
-    }
-    throw error;
+    socket.addEventListener("close", failed);
+  } catch {
+    failed();
   }
 }
 
@@ -312,7 +345,7 @@ bindForm(login, async (data) => {
 action(byID("logout"), async () => {
   const session = current;
   current = undefined;
-  session.socket?.close();
+  disconnect(session);
   byID("signin").hidden = false;
   byID("workspace").hidden = true;
   byID("logout").hidden = true;
@@ -322,16 +355,25 @@ action(byID("logout"), async () => {
   byID("opened").hidden = true;
   byID("empty").hidden = false;
   composer.reset();
-  connection.dataset.state = "off";
-  connection.textContent = "未连接";
+  connectionStatus("off", "未连接");
   login.elements.username.focus();
   await request(session, `/v1/devices/${session.profile.device_id}`, { method: "DELETE" });
 });
 
-action(byID("reload"), async () => {
+action(reload, async () => {
   const session = current;
   await refresh(session);
   if (current === session) await connect(session);
+});
+
+window.addEventListener("offline", () => {
+  if (!current) return;
+  disconnect(current);
+  connectionStatus("off", "网络已断开，等待重新连接");
+});
+
+window.addEventListener("online", () => {
+  if (current && !current.liveAttempt) connectionStatus("off", "网络已恢复，可以重新连接");
 });
 
 const direct = byID("create-direct");
