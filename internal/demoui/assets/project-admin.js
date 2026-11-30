@@ -244,16 +244,27 @@ async function loadGrants() {
   const { items } = await json(admin.token, `${endpoint(project)}/grants`);
   if (admin.project !== project) return;
   const active = items.filter((grant) => grant.active).length;
-  const capacity = project.my_side === "host" ? "主持方" : `合作方席位上限 ${project.seat_limit}`;
-  const rows = items.map((grant) => rowButton(
-    `${grant.display_name} · 用户 ${grant.user_id} · ${grant.active ? "有效" : "失效"} · v${grant.grant_version}`, undefined, () => {
+  const isHost = project.my_side === "host";
+  const capacity = isHost ? "主持方" : `合作方席位上限 ${project.seat_limit}`;
+  const managingOrganization = isHost
+    ? `${project.host_tenant}/${project.host_app}`
+    : `${project.peer_tenant}/${project.peer_app}`;
+  const rows = items.map((grant) => {
+    const expiry = element("time", displayDate(grant.expires_at));
+    expiry.dateTime = grant.expires_at;
+    const details = element("small", `${managingOrganization} · 职责 ${grant.duty_role} · 到期 `);
+    details.append(expiry);
+    const button = rowButton(
+      `${grant.display_name} · 用户 ${grant.user_id} · ${grant.active ? "有效" : "失效"} · v${grant.grant_version}`, undefined, () => {
       const fields = $("change-grant").elements;
       fields.user.value = grant.user_id;
       fields.version.value = grant.grant_version;
       fields.role.value = grant.duty_role;
       fields.expiry.value = localDate(grant.expires_at);
-    },
-  ));
+    });
+    button.append(details);
+    return button;
+  });
   rows.unshift(element("p", `当前列表有效 ${active} 项 · ${capacity}`, "muted"));
   $("admin-grants").replaceChildren(...rows);
 }

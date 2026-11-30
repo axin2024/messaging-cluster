@@ -331,6 +331,35 @@ async function grant(page, linkID, user) {
   return response.json();
 }
 
+async function checkSeatExpiry(peer, linkID) {
+  const path = `/v1/admin/partner-links/${linkID}/grants`;
+  const expires = new Date(Date.now() + 8000).toISOString();
+  const activated = await peer.request.post(new URL(path, peer.url()).href, {
+    headers: {Authorization: `Bearer ${fixture.peer_admin}`, "Idempotency-Key": "workbench-expiring-seat"},
+    data: {user_id: fixture.peer_user, expected_version: 0, duty_role: "supplier", expires_at: expires},
+  });
+  assert.equal(activated.status(), 200, await activated.text());
+  const receipt = await activated.json();
+  assert.equal(receipt.active_seats, 1);
+  const seats = peer.locator("#admin-grants");
+  const review = async (active) => {
+    const result = await interact(peer, "GET", path, 200, () => keyboard(peer, peer.locator("#admin-refresh"), "Enter"));
+    const seat = (await result.json()).items.find((entry) => entry.user_id === fixture.peer_user);
+    assert.ok(seat);
+    assert.equal(seat.active, Boolean(active));
+    assert.equal(Date.parse(seat.expires_at), Date.parse(expires));
+    await seats.getByText(`当前列表有效 ${active} 项 · 合作方席位上限 5`, {exact: true}).waitFor();
+    const row = seats.getByRole("button", {name: new RegExp(`用户 ${fixture.peer_user} · ${active ? "有效" : "失效"}`)});
+    await row.getByText(`${fixture.peer_tenant}/dispatch · 职责 supplier · 到期`, {exact: false}).waitFor();
+    assert.equal(await row.locator("time").getAttribute("datetime"), seat.expires_at);
+    await capture(peer, active ? "seat-before-expiry" : "seat-after-expiry");
+  };
+  await review(1);
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, Date.parse(expires) - Date.now() + 250)));
+  await review(0);
+  return {active_before: receipt.active_seats, active_after: 0, expires_at: expires};
+}
+
 async function memberPage(origin, tenant, username, deviceKey) {
   const page = await workbench(origin);
   await chooseChannel(page, tenant, username, deviceKey);
@@ -468,25 +497,30 @@ async function readAnchor(page) {
   });
 }
 
-async function checkExitHandover(host, peer, peerTenantID) {
-  async function api(page, method, path, token, status, data, key) {
-    const headers = {Authorization: `Bearer ${token}`};
-    if (key) headers["Idempotency-Key"] = key;
-    const response = await page.request.fetch(new URL(path, page.url()).href, {method, headers, data});
-    assert.equal(response.status(), status, `${method} ${path}: ${await response.text()}`);
-    return response.json();
-  }
-  const hostAdmin = fixture.host_admin;
-  const peerAdmin = fixture.peer_admin;
-  const space = await api(host, "POST", "/v1/admin/shared-spaces", hostAdmin, 201,
-    {key: "exit-handover", title: "退出交割样例", purpose: "核对归档内容和关闭范围"});
+async function api(page, method, path, token, status, data, key) {
+  const headers = {Authorization: `Bearer ${token}`};
+  if (key) headers["Idempotency-Key"] = key;
+  const response = await page.request.fetch(new URL(path, page.url()).href, {method, headers, data});
+  assert.equal(response.status(), status, `${method} ${path}: ${await response.text()}`);
+  return response.json();
+}
+
+async function signedProject(host, peer, peerTenantID, {key, title, purpose}) {
+  const space = await api(host, "POST", "/v1/admin/shared-spaces", fixture.host_admin, 201, {key, title, purpose});
   const scopes = ["project:read", "thread:write"];
   const expires = new Date(Date.now() + 86_400_000).toISOString();
-  const invitation = await api(host, "POST", `/v1/admin/shared-spaces/${space.space_id}/invitations`, hostAdmin, 201,
+  const invitation = await api(host, "POST", `/v1/admin/shared-spaces/${space.space_id}/invitations`, fixture.host_admin, 201,
     {peer_tenant: fixture.peer_tenant, peer_app: "dispatch", scope: scopes, seat_limit: 5,
-      accept_before: new Date(Date.now() + 3_600_000).toISOString(), expires_at: expires}, "exit-invite");
-  const link = await api(peer, "POST", `/shared-spaces/${space.space_id}/partners/${peerTenantID}/accept`, peerAdmin, 200,
-    {invitation_id: invitation.invitation_id, policy_rev: invitation.policy_rev, scope: scopes}, "exit-accept");
+      accept_before: new Date(Date.now() + 3_600_000).toISOString(), expires_at: expires}, `${key}-invite`);
+  const link = await api(peer, "POST", `/shared-spaces/${space.space_id}/partners/${peerTenantID}/accept`, fixture.peer_admin, 200,
+    {invitation_id: invitation.invitation_id, policy_rev: invitation.policy_rev, scope: scopes}, `${key}-accept`);
+  return {link, expires};
+}
+
+async function checkExitHandover(host, peer, peerTenantID) {
+  const hostAdmin = fixture.host_admin;
+  const {link, expires} = await signedProject(host, peer, peerTenantID,
+    {key: "exit-handover", title: "退出交割样例", purpose: "核对归档内容和关闭范围"});
   const adminPath = `/v1/admin/partner-links/${link.link_id}`;
   const addChannel = (key, title, audience) => api(host, "POST", `${adminPath}/channels`, hostAdmin, 201,
     {key, title, audience, history_from: "join"});
@@ -630,14 +664,29 @@ try {
   assert.equal(relation.expires_at, offer.expires_at);
   await keyboard(host, host.locator("#admin-refresh"), "Enter");
   await keyboard(host, host.locator("#admin-links button"), "Enter");
+  await keyboard(peer, peer.locator("#admin-links button"), "Enter");
   await keyboard(host, host.locator("#channel-controls summary"), "Enter");
   await fields(host, "#create-channel", { key: "dispatch", title: "到货规格" });
-  const channel = await interact(host, "POST", `/v1/admin/partner-links/${linkID}/channels`, 201,
+  const channelPath = `/v1/admin/partner-links/${linkID}/channels`;
+  const history = host.locator("#create-channel [name=history_from]");
+  const channelPreview = host.locator("#channel-preview");
+  await channelPreview.getByText("新访客只能看到加入后的记录。", {exact: true}).waitFor();
+  await keyboard(host, history, "End");
+  await channelPreview.getByText("新访客能看到频道历史，需要双方已签认共享历史。", {exact: true}).waitFor();
+  await capture(host, "channel-history-preview");
+  const deniedHistory = await interact(host, "POST", channelPath, 409,
     () => keyboard(host, host.locator("#create-channel button"), "Enter"));
+  assert.equal(deniedHistory.request().postDataJSON().history_from, "beginning");
+  await keyboard(host, history, "Home");
+  await channelPreview.getByText("新访客只能看到加入后的记录。", {exact: true}).waitFor();
+  const channel = await interact(host, "POST", channelPath, 201,
+    () => keyboard(host, host.locator("#create-channel button"), "Enter"));
+  assert.equal(channel.request().postDataJSON().history_from, "join");
   const { channel_id: channelID } = await channel.json();
   await fields(host, "#create-channel", { key: "internal", title: "内部采购核对" });
   await keyboard(host, host.locator("#create-channel [name=audience]"), "End");
-  await interact(host, "POST", `/v1/admin/partner-links/${linkID}/channels`, 201,
+  await channelPreview.getByText("合作组织看不到该频道。", {exact: true}).waitFor();
+  await interact(host, "POST", channelPath, 201,
     () => keyboard(host, host.locator("#create-channel button"), "Enter"));
   await grant(host, linkID, fixture.host_user);
   const supplierGrant = await grant(peer, linkID, fixture.peer_user);
@@ -788,6 +837,31 @@ try {
   await reconnect.context().setOffline(true);
   await fields(search, "#search", { q: "procurement" });
   const searchPath = `/v1/partner-links/${linkID}/search`;
+  const secondMatch = await sendText(buyer, messagePath, "procurement delivery deadline");
+  const searchURL = (url) => url.pathname === searchPath;
+  await search.route(searchURL, (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "1");
+    return route.continue({url: url.href});
+  });
+  const firstSearch = await interact(search, "GET", searchPath, 200, () => keyboard(search, search.locator("#search button"), "Enter"));
+  const firstPage = await firstSearch.json();
+  assert.ok(firstPage.has_more && firstPage.search_cursor);
+  const nextSearch = await interact(search, "GET", searchPath, 200, () => keyboard(search, search.locator("#search-more"), "Enter"));
+  assert.equal(new URL(nextSearch.url()).searchParams.get("cursor"), firstPage.search_cursor);
+  const nextPage = await nextSearch.json();
+  assert.equal(nextPage.policy_rev, firstPage.policy_rev);
+  assert.equal(nextPage.has_more, false);
+  assert.deepEqual([firstPage.items[0].seq, nextPage.items[0].seq].sort((left, right) => left - right), [seq, secondMatch]);
+  await search.locator("#search-revision").getByText(`检索策略版本 ${firstPage.policy_rev}`, {exact: true}).waitFor();
+  for (const [index, item] of [firstPage.items[0], nextPage.items[0]].entries()) {
+    assert.equal(item.channel_title, "到货规格");
+    const row = search.locator("#search-list article").nth(index);
+    await row.getByText(/跨组织采购确认 \/ 到货规格/).waitFor();
+    assert.equal(await row.locator("time").getAttribute("datetime"), item.created_at);
+  }
+  await capture(search, "paginated-search");
+  await search.unroute(searchURL);
   await interact(search, "GET", searchPath, 200, () => search.locator("#search button").click());
   await search.locator("#search-list").getByText(message, { exact: true }).waitFor();
   const result = () => search.locator("#search-list").getByRole("button", { name: `定位消息 #${seq}`, exact: true });
@@ -859,7 +933,14 @@ try {
   await reconnect.locator("#feedback").getByText(/此前打开的项目已不可访问/).waitFor();
   assert.equal(await reconnect.locator("#timeline li").count(), 0);
 
-  const handover = await checkExitHandover(host, peer, new URL(signed.url()).pathname.split("/").at(-2));
+  const peerTenantID = new URL(signed.url()).pathname.split("/").at(-2);
+  const handover = await checkExitHandover(host, peer, peerTenantID);
+  const expiryTitle = "合作方席位到期样例";
+  const {link: expiryLink} = await signedProject(host, peer, peerTenantID,
+    {key: "seat-expiry", title: expiryTitle, purpose: "核对短期席位的到期状态"});
+  await keyboard(peer, peer.locator("#admin-refresh"), "Enter");
+  await keyboard(peer, peer.locator("#admin-links").getByRole("button", {name: new RegExp(expiryTitle)}), "Enter");
+  const seatExpiry = await checkSeatExpiry(peer, expiryLink.link_id);
   console.log(JSON.stringify({
     link_id: linkID, channel_id: channelID, seq, grant_epoch: receipt.grant_epoch,
     revoke_confirmed_ms: revokeConfirmed, attachment_sent_ms: attachmentSent,
@@ -868,6 +949,8 @@ try {
     shared_read_before_phone_sync: offlinePhone.read_seq, phone_sync_before_reconnect: offlinePhone.sync_seq,
     retracted_attachment_seq: retractedAttachmentSeq,
     inbox_overview_verified: inboxOverview, shared_thread: thread,
+    channel_history: {selected: "join", unsigned_history_status: deniedHistory.status()},
+    seat_expiry: seatExpiry, paginated_search: {matches: 2, policy_rev: firstPage.policy_rev, cursor_verified: true},
     offline_sequences: missedSeqs, anchored_sequence: Number(reading[0]), viewport_width: width, retried_sequence: originallyCommitted,
     ...handover,
   }));

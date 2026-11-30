@@ -461,8 +461,12 @@ async function search(append = false) {
   if (!page.items.length && !append) $("search-list").append(element("p", "没有匹配的可见内容。", "muted"));
   for (const item of page.items) {
     const row = element("article", "");
+    const date = element("time", displayDate(item.created_at));
+    date.dateTime = item.created_at;
+    const metadata = element("small", `${project.space_title} / ${item.channel_title} · #${item.seq} · `);
+    metadata.append(date);
     row.append(
-      element("small", `${project.space_title} / ${item.channel_title} · #${item.seq} · ${displayDate(item.created_at)}`),
+      metadata,
       element("p", item.snippet),
       rowButton(`定位消息 #${item.seq}`, undefined, () => openSearchResult(project, q, cursor, item)),
     );
