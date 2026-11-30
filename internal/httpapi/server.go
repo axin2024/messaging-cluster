@@ -26,14 +26,19 @@ type Server struct {
 	uploadJobs   chan struct{}
 	dummyHash    []byte
 	blobs        media.Blobs
+	taskQueue    *TaskQueue
 }
 
 func New(storage *store.Store, cluster *gateway.Gateway, blobs media.Blobs, logger *slog.Logger) (http.Handler, error) {
+	return NewWithTaskQueue(storage, cluster, blobs, logger, nil)
+}
+
+func NewWithTaskQueue(storage *store.Store, cluster *gateway.Gateway, blobs media.Blobs, logger *slog.Logger, queue *TaskQueue) (http.Handler, error) {
 	dummy, err := credential.HashPassword("unregistered-account-marker")
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{store: storage, gateway: cluster, blobs: blobs, logger: logger,
+	s := &Server{store: storage, gateway: cluster, blobs: blobs, logger: logger, taskQueue: queue,
 		passwordJobs: make(chan struct{}, 4), uploadJobs: make(chan struct{}, 8), dummyHash: dummy}
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /healthz", s.health)
@@ -56,6 +61,9 @@ func New(storage *store.Store, cluster *gateway.Gateway, blobs media.Blobs, logg
 	routes.HandleFunc("POST /v1/admin/partner-links/{link}/grants", s.changeSharedGrant)
 	routes.HandleFunc("GET /v1/admin/partner-links/{link}/grants", s.adminSharedGrants)
 	routes.HandleFunc("POST /v1/admin/partner-links/{link}/channels", s.createSharedChannel)
+	routes.HandleFunc("GET /v1/admin/partner-links/{link}/task-connections", s.taskConnectionChannels)
+	routes.HandleFunc("GET /v1/admin/shared-channels/{channel}/task-connection", s.sharedTaskConnection)
+	routes.HandleFunc("POST /v1/admin/shared-channels/{channel}/task-connection/{action}", s.sharedTaskConnection)
 	routes.HandleFunc("GET /v1/partner-links/{link}/channels", s.sharedChannels)
 	routes.HandleFunc("POST /v1/shared-channels/{channel}/messages", s.sendSharedMessage)
 	routes.HandleFunc("POST /v1/shared-channels/{channel}/publications", s.publishLegacyMessage)
@@ -64,6 +72,10 @@ func New(storage *store.Store, cluster *gateway.Gateway, blobs media.Blobs, logg
 	routes.HandleFunc("GET /v1/shared-channels/{channel}/mentions", s.sharedMentions)
 	routes.HandleFunc("GET /v1/shared-channels/{channel}/messages", s.sharedTimeline)
 	routes.HandleFunc("GET /v1/shared-channels/{channel}/threads/{root}", s.sharedTimeline)
+	routes.HandleFunc("GET /v1/shared-channels/{channel}/messages/{seq}/task", s.sharedTaskSource)
+	routes.HandleFunc("POST /v1/shared-channels/{channel}/messages/{seq}/task", s.sharedTaskSource)
+	routes.HandleFunc("PUT /v1/shared-channels/{channel}/tasks/{task}/status", s.updateSharedTask)
+	routes.HandleFunc("POST /v1/integrations/shared-task-events", s.receiveSharedTaskStatus)
 	routes.HandleFunc("POST /v1/shared-channels/{channel}/messages/{seq}/attachments/{attachment}/grant", s.sharedFileGrant)
 	routes.HandleFunc("GET /v1/shared-attachment-content", s.sharedFileContent)
 	routes.HandleFunc("GET /v1/partner-links/{link}/search", s.searchSharedMessages)

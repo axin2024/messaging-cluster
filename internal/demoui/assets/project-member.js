@@ -59,6 +59,10 @@ function resetThread(restore = false) {
   threadView = newTimeline();
   $("thread").hidden = true;
   $("thread-messages").replaceChildren();
+  $("thread-tasks").hidden = true;
+  $("thread-tasks").replaceChildren();
+  $("task-draft").hidden = true;
+  $("task-draft").replaceChildren();
   for (const id of ["thread-unread", "thread-mark-read", "thread-more"]) $(id).hidden = true;
   clearMentionPreview();
   $("clear-reference").hidden = true;
@@ -290,6 +294,8 @@ function messageNode(item, thread = false) {
   node.append(element("p", item.body));
   const actions = element("div", "", "actions");
   if (!thread) actions.append(rowButton("打开讨论", undefined, () => openThread(item.root_seq || item.seq)));
+  if (member.channel.audience === "shared" && member.project.can_write)
+    actions.append(rowButton("创建待办", undefined, () => openTaskDraft(item)));
   actions.append(rowButton("引用", undefined, () => {
     member.quote = item.seq;
     updateComposer();
@@ -305,6 +311,115 @@ function messageNode(item, thread = false) {
   }
   node.append(actions);
   return node;
+}
+
+async function openTaskDraft(item) {
+  const channel = member.channel;
+  const path = `/v1/shared-channels/${channel.channel_id}/messages/${item.seq}/task`;
+  const preview = await access(token => json(token,path));
+  if (member.channel !== channel) return;
+  const connection = preview.connection;
+  const panel = $("task-draft");
+  panel.hidden = false;
+  panel.replaceChildren(element("h3", `从消息 #${item.seq} 创建待办`));
+  const cancel = rowButton("取消",undefined,() => { panel.hidden = true; panel.replaceChildren(); });
+  if (!connection.active) {
+    panel.append(element("p","等待双方管理员批准频道与队列连接。"),cancel);
+    return;
+  }
+  const editor = element("form", "", "fields");
+  const makeField = (label, kind, type) => {
+    const input = element(kind, "");
+    if (type) input.type = type;
+    const caption = element("label",label);
+    caption.append(input);
+    editor.append(caption);
+    return input;
+  };
+  const title = makeField("待办标题","input","text");
+  title.maxLength = 160;
+  title.required = true;
+  const assignee = makeField("负责组织","select");
+  for (const [id,side] of [[connection.host_app,"host"],[connection.peer_app,"peer"]]) assignee.add(new Option(organization(side),id));
+  if (member.project.my_side === "host") assignee.value = connection.peer_app;
+  const date = makeField("截止日期","input","date");
+  const excerptText = element("p",Array.from(item.body).slice(0,400).join(""));
+  excerptText.hidden = true;
+  let excerpt;
+  if (connection.allow_excerpt) {
+    excerpt = makeField("发送这段消息摘录","input","checkbox");
+    excerpt.addEventListener("change", () => { excerptText.hidden = !excerpt.checked; });
+    editor.append(excerptText);
+  }
+  const attachments = new Map();
+  for (const file of preview.attachments || []) attachments.set(file.id, makeField(`发送附件引用 ${file.filename}`,"input","checkbox"));
+  const confirm = element("button", "确认创建并投递", "primary");
+  confirm.type = "submit";
+  const requestKey = key();
+  editor.append(confirm,cancel);
+  editor.addEventListener("submit", async event => {
+    event.preventDefault();
+    confirm.disabled = true;
+    try {
+      await access(token => json(token,path,"POST",{
+        request_key:requestKey, connection_version:connection.version,title:title.value,
+        assignee_app:Number(assignee.value),due_date:date.value,include_excerpt:Boolean(excerpt?.checked),
+        attachments:[...attachments].filter(([,control]) => control.checked).map(([id]) => id),
+      }));
+      if (member.channel !== channel) return;
+      if (member.thread === preview.root_seq) {
+        panel.hidden = true;
+        panel.replaceChildren();
+        await loadThread();
+      } else await openThread(preview.root_seq);
+    } catch (error) {
+      feedback(error.message,true);
+    } finally {
+      confirm.disabled = false;
+    }
+  });
+  panel.append(element("p",`投递到 ${connection.queue} · 连接版本 ${connection.version}`),editor);
+  title.focus();
+}
+
+function renderThreadTasks(tasks) {
+  const panel = $("thread-tasks");
+  panel.hidden = tasks.length === 0;
+  panel.replaceChildren();
+  if (panel.hidden) return;
+  panel.append(element("h4","线程待办"));
+  const states = {queued:"待投递",checking:"待查单",failed:"投递失败",accepted:"已受理",in_progress:"处理中",
+    completed:"已完成",closed:"已关闭",cancelled:"已取消"};
+  for (const task of tasks) {
+    const details = element("details", "");
+    details.open = true;
+    details.dataset.taskId = task.id;
+    details.append(element("summary",`${task.title} · ${states[task.status]}`),
+      element("p",`待办 ${task.external_id || "#" + task.id} · ${task.due_date ? "截止 " + task.due_date + " · " : ""}更新于 ${displayDate(task.changed_at)}`));
+    details.append(rowButton(`定位原消息 #${task.source_seq}`,undefined,async () => {
+      const state = threadView;
+      let source = $("thread-messages").querySelector(`[data-seq="${task.source_seq}"]`);
+      while (!source && !$("thread-more").hidden) {
+        const cursor = state.cursor;
+        await loadThread(true);
+        if (threadView !== state || state.cursor === cursor) return;
+        source = $("thread-messages").querySelector(`[data-seq="${task.source_seq}"]`);
+      }
+      if (!source) return;
+      source.tabIndex = -1;
+      source.focus();
+    }));
+    if (task.assignee_app === member.session.app_id) {
+      const setStatus = async status => {
+        await access(token => json(token,`/v1/shared-channels/${task.channel_id}/tasks/${task.id}/status`,"PUT",{status}));
+        await loadThread();
+      };
+      if (task.status === "accepted") details.append(rowButton("开始处理",undefined,() => setStatus("in_progress")));
+      if (["accepted","in_progress"].includes(task.status)) details.append(rowButton("标记完成",undefined,() => setStatus("completed")));
+      if (["completed","failed"].includes(task.status)) details.append(rowButton("关闭待办",undefined,() => setStatus("closed")));
+    }
+    panel.append(details);
+  }
 }
 
 function readingPosition() {
@@ -439,6 +554,7 @@ async function loadThread(append = false) {
   state.cursor = cursor;
   $("thread-more").hidden = !page.has_more;
   renderThread();
+  renderThreadTasks(page.tasks || []);
 }
 
 async function search(append = false) {

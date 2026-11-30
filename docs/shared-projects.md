@@ -59,6 +59,25 @@
 
 归档任务生成本组织发出的可见消息及附件摘要清单，每段最多 200 条。预览返回 `item_count` 和 `snapshot_project_seq`，提交申请时携带该快照序号。下载前先向任务地址的 `/grant` 申请票据，再带 `X-Export-Token` 从 `/content` 下载。响应头 `X-Archive-SHA256` 对应原始 JSON 字节。归档最长有效 24 小时，并受合作、撤权和消息保留期限制。归档失败可从原任务地址的 `/retry` 重试，归档分段需携带原 `snapshot_project_seq` 与前段的 `through_project_seq`。
 
+## 从消息创建待办
+
+组织管理员在合作关系的“频道待办连接”选定共享频道和外部队列，预览可投递字段，再由另一方管理员批准同一版本。成员在共享消息的“创建待办”选择标题、负责组织及截止日。消息摘录和附件引用需要连接允许并逐项确认。附件引用只包含编号，下载沿用源消息的授权票据。
+
+工单编号、状态和原消息定位入口会出现在原讨论中。负责组织成员可开始处理、标记完成并关闭；外部队列也可签名回写进度。关闭后，从原消息再次创建需要新的确认。离线成员重新鉴权或刷新线程时读取同一待办和最新状态。工单标题及详情沿用原消息和讨论的可见期。
+
+部署时为服务设置 `MESSAGING_TASK_QUEUE_URL`、`MESSAGING_TASK_QUEUE_TOKEN` 和 `MESSAGING_TASK_CALLBACK_SECRET`。前两个用于队列 HTTPS 服务，隔离验收可使用本机回环 HTTP。令牌与回调密钥各至少 32 字节，由服务端保存。
+
+| 队列 POST 路径 | 契约 |
+| --- | --- |
+| `/probe` | 接收 `queue`、`channel_id`、`connection_version`，返回同样的范围和 `"found":false` |
+| `/result` | 额外接收稳定 `operation`，按范围和该键查单。明确不存在时返回 `found:false` |
+| `/create` | 额外接收 `fields`，按同一操作键幂等创建，持久保存响应前的实际结果 |
+| `/status` | 接收同一操作键和目标 `status`，重复提交同一状态返回同一修订 |
+
+队列回执原样回传范围及操作键。已存在时还返回 `found:true`、`external_id`、单调递增的 `revision` 和 `status`（`accepted`、`in_progress` 或 `completed`）。已确认的业务拒绝返回 `found:false,rejected:true`。超时或不明确的响应进入“待查单”，执行器先查原操作键。
+
+外部变更推送到 `POST /v1/integrations/shared-task-events`，携带频道、连接修订、操作键和工单回执。以 `时间戳.请求原文` 为 HMAC-SHA256 输入，发送秒级 UTC 时间 `X-Task-Timestamp` 和 `X-Task-Signature: sha256=<hex>`。重复或乱序回调保留最高已确认修订。撤销立即取消尚未确认投递的任务，并拒绝旧连接的回调。已确认的历史状态继续按成员消息权限读取。
+
 ## 运行边界
 
 - 新账户的时间线默认从加入后的项目序号读起。内部频道由主持方读取。共享频道要开放加入前的历史，需要双方签认。

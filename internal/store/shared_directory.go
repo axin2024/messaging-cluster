@@ -20,10 +20,12 @@ type ProjectLink struct {
 	ExpiresAt     time.Time `json:"expires_at"`
 	Expired       bool      `json:"expired"`
 	MySide        string    `json:"my_side"`
+	CanWrite      bool      `json:"can_write,omitempty"`
 }
 
 const projectLinkList = `SELECT l.id,l.grant_epoch,l.state,l.host_frozen,l.peer_frozen,s.id,s.title,ht.tenant_key,ha.app_key,pt.tenant_key,pa.app_key,
-	s.policy_rev,i.seat_limit,i.retention_days,i.project_ends_at,i.project_ends_at<=UTC_TIMESTAMP(6),s.host_app FROM partner_links l
+	s.policy_rev,i.seat_limit,i.retention_days,i.project_ends_at,i.project_ends_at<=UTC_TIMESTAMP(6),s.host_app,
+	'thread:write' MEMBER OF(l.accepted_scope) FROM partner_links l
 	JOIN shared_spaces s ON s.id=l.space_id JOIN partner_invitations i ON i.id=l.invitation_id
 	JOIN tenants ht ON ht.id=s.host_tenant JOIN applications ha ON ha.id=s.host_app
 	JOIN tenants pt ON pt.id=l.peer_tenant JOIN applications pa ON pa.id=l.peer_app`
@@ -37,14 +39,16 @@ func collectProjectLinks(app uint64, rows *sql.Rows, err error) ([]ProjectLink, 
 	for rows.Next() {
 		var x ProjectLink
 		var hostID uint64
+		var peerCanWrite bool
 		if err = rows.Scan(&x.ID, &x.Epoch, &x.State, &x.HostFrozen, &x.PeerFrozen, &x.SpaceID, &x.SpaceTitle, &x.HostTenant, &x.HostApp,
-			&x.PeerTenant, &x.PeerApp, &x.PolicyRev, &x.SeatLimit, &x.RetentionDays, &x.ExpiresAt, &x.Expired, &hostID); err != nil {
+			&x.PeerTenant, &x.PeerApp, &x.PolicyRev, &x.SeatLimit, &x.RetentionDays, &x.ExpiresAt, &x.Expired, &hostID, &peerCanWrite); err != nil {
 			return nil, err
 		}
 		x.MySide = "partner"
 		if hostID == app {
 			x.MySide = "host"
 		}
+		x.CanWrite = x.State == "active" && !x.Expired && (hostID == app || peerCanWrite)
 		if x.State == "closed" {
 			x.ClosureEpoch = x.Epoch
 		}

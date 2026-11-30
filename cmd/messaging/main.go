@@ -186,9 +186,33 @@ func serve(dsn string, logger *slog.Logger) error {
 		return err
 	}
 	defer cluster.Close()
-	handler, err := httpapi.New(storage, cluster, blobs, logger)
+	queue, err := httpapi.NewTaskQueue(os.Getenv("MESSAGING_TASK_QUEUE_URL"), os.Getenv("MESSAGING_TASK_QUEUE_TOKEN"),
+		os.Getenv("MESSAGING_TASK_CALLBACK_SECRET"))
 	if err != nil {
 		return err
+	}
+	handler, err := httpapi.NewWithTaskQueue(storage, cluster, blobs, logger, queue)
+	if err != nil {
+		return err
+	}
+	if queue != nil {
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					step, cancel := context.WithTimeout(ctx, 8*time.Second)
+					_, err := storage.DeliverNextSharedTask(step, queue)
+					cancel()
+					if err != nil && ctx.Err() == nil {
+						logger.Warn("shared task delivery", "error", err)
+					}
+				}
+			}
+		}()
 	}
 	if os.Getenv("MESSAGING_DEMO_UI") == "1" {
 		handler = demoui.Attach(handler)

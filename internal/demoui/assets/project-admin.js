@@ -153,7 +153,66 @@ async function selectProject(project) {
   renderAdminLinks();
   renderProjectState();
   renderArchive();
-  await Promise.all([loadGrants(), loadAudit()]);
+  await Promise.all([loadGrants(), loadAudit(), loadTaskConnections()]);
+}
+
+async function loadTaskConnections() {
+  const target = $("task-connections");
+  const project = admin.project;
+  const token = admin.token;
+  const { items } = await json(token, endpoint(project) + "/task-connections");
+  if (admin.project !== project || admin.token !== token) return;
+  list(target, items.map(channel => {
+    const card = element("article", "");
+    card.append(element("h4", channel.title), rowButton("查看频道待办连接", undefined, () => taskConnection(card, channel, token)));
+    return card;
+  }), "此合作尚无共享频道。");
+}
+
+async function taskConnection(card, channel, token) {
+  const path = `/v1/admin/shared-channels/${channel.channel_id}/task-connection`;
+  const policy = await json(token, path);
+  if (token !== admin.token || !card.isConnected) return;
+  const panel = element("section", "", "proof");
+  const current = card.querySelector("section");
+  if (current) current.replaceWith(panel);
+  else card.append(panel);
+  const transact = async (operation, values = {}) => {
+    await json(token, path + "/" + operation, "POST", { version: policy.version, ...values });
+    await taskConnection(card, channel, token);
+  };
+  panel.append(element("p", policy.active ? "双方已批准 · 已启用" : policy.revoked ? "已撤销" : policy.version ? "等待另一方批准" : "尚无连接"));
+  if (policy.version) {
+    panel.append(element("p", `版本 ${policy.version} · 队列 ${policy.queue} · 主持方${policy.host_approved ? "已批准" : "待批准"} · 合作方${policy.peer_approved ? "已批准" : "待批准"}`),
+      element("p", ["标题、负责组织、截止日", policy.allow_excerpt && "选中的消息摘录", policy.allow_attachments && "选中的附件引用"].filter(Boolean).join(" · ")));
+    const statuses = { queued:"排队", checking:"待查单", failed:"失败", accepted:"已受理", in_progress:"处理中", completed:"已完成", closed:"已关闭", cancelled:"撤销后取消" };
+    panel.append(element("p", Object.entries(statuses).map(([status, label]) => `${label} ${policy.delivery_counts[status] || 0}`).join(" · ")));
+  }
+  if (policy.version && !policy.revoked) {
+    const approved = admin.project.my_side === "host" ? policy.host_approved : policy.peer_approved;
+    if (!approved) panel.append(rowButton("批准此版本", undefined, () => transact("approve")));
+    panel.append(rowButton("测试连接", undefined, async () => {
+      await json(token, path + "/probe", "POST", {version:policy.version});
+      feedback("工单队列可用。");
+    }), rowButton("撤销待办连接", undefined, () => transact("revoke")));
+    return;
+  }
+  const queue = element("input", "");
+  queue.maxLength = 64;
+  const queueLabel = element("label", "工单队列");
+  queueLabel.append(queue);
+  const excerpt = element("input", "");
+  const attachments = element("input", "");
+  panel.append(queueLabel);
+  for (const [control,label] of [[excerpt,"允许选择消息摘录"],[attachments,"允许选择附件引用"]]) {
+    control.type = "checkbox";
+    const option = element("label", "", "check");
+    option.append(control,document.createTextNode(label));
+    panel.append(option);
+  }
+  panel.append(rowButton("提交连接范围", undefined, () => transact("propose", {
+    queue:queue.value.trim(),allow_excerpt:excerpt.checked,allow_attachments:attachments.checked,
+  })));
 }
 
 function renderProjectState() {

@@ -13,6 +13,7 @@ type SharedPage struct {
 	Next  string          `json:"cursor"`
 	More  bool            `json:"has_more"`
 	Epoch uint64          `json:"grant_epoch"`
+	Tasks []SharedTask    `json:"tasks,omitempty"`
 }
 
 func sharedCursorScope(session Session, a sharedAccess, thread uint64) []byte {
@@ -127,6 +128,12 @@ func (s *Store) SharedTimeline(ctx context.Context, session Session, channel, th
 	}
 	if err = loadSharedFiles(ctx, tx, channel, page.Items); err != nil {
 		return SharedPage{}, err
+	}
+	if thread != 0 {
+		page.Tasks, err = sharedThreadTasks(ctx, tx, a, thread)
+		if err != nil {
+			return SharedPage{}, err
+		}
 	}
 	if err = recordSharedDevice(ctx, tx, session, a); err != nil {
 		return SharedPage{}, err

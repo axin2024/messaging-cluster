@@ -52,6 +52,7 @@
             <div class="bar section-title"><h3 id="channel-title" tabindex="-1"></h3><div class="actions"><button type="button" id="mentions-refresh">我的提醒</button><button type="button" id="timeline-refresh">更新消息</button></div></div>
             <p id="channel-scope" class="channel-scope"></p>
             <p id="channel-connection" class="muted" role="status"></p>
+            <section id="task-draft" class="proof" aria-label="创建待办" hidden></section>
             <section id="mentions" class="list" aria-label="提醒" hidden></section>
             <ol id="timeline" class="timeline" aria-label="频道消息" tabindex="0"></ol>
             <button type="button" id="timeline-latest" hidden></button>
@@ -59,6 +60,7 @@
             <section id="thread" class="thread" aria-label="讨论线程" hidden>
               <div class="bar"><h3 id="thread-title"></h3><button type="button" id="thread-close">返回频道</button></div>
               <ol id="thread-messages" class="timeline" aria-label="讨论中的消息和回复" tabindex="0"></ol>
+              <section id="thread-tasks" class="proof" aria-label="线程待办" hidden></section>
               <div class="actions"><button type="button" id="thread-unread" hidden>定位首条未读</button><button type="button" id="thread-mark-read" hidden>标记已加载回复为已读</button><button type="button" id="thread-more" hidden>加载更多回复</button></div>
             </section>
             <section id="pending-send" class="pending-send" aria-label="待确认的消息" hidden>
@@ -163,6 +165,7 @@
                 <button type="submit" class="primary">创建频道</button>
               </form>
             </details>
+            <details><summary>频道待办连接</summary><div id="task-connections" class="list"></div></details>
             <details open><summary>成员席位</summary>
               <form id="change-grant" class="fields">
                 <label>用户 ID<input name="user" type="number" min="1" required></label>
