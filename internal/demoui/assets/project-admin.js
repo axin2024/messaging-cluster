@@ -1,4 +1,5 @@
 import { $, absoluteDate, action, displayDate, element, feedback, form, identifier, json, key, list, localDate, request, rowButton, saveResponse } from "./project-common.js";
+import {showRoster} from "./project-duty.js";
 
 const admin = { token: "", links: [], spaces: [], project: null, archive: null, preview: null, closure: null };
 let adminSession = 0;
@@ -167,6 +168,12 @@ async function loadTaskConnections() {
     card.append(element("h4", channel.title), rowButton("查看频道待办连接", undefined, () => taskConnection(card, channel, token)));
     return card;
   }), "此合作尚无共享频道。");
+  list($("channel-rosters"),items.map(channel=>{
+    const card=element("article","");
+    const roster=element("div","");
+    card.append(element("h4",channel.title),rowButton("管理本组织值班表",undefined,()=>showRoster(roster,token,channel)),roster);
+    return card;
+  }),"此合作尚无共享频道。");
 }
 
 async function taskConnection(card, channel, token) {

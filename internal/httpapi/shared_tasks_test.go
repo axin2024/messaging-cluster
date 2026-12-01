@@ -154,6 +154,27 @@ func TestSharedTasksOnMySQL(t *testing.T) {
 	if creates != 1 || command.Payload == nil || !reflect.DeepEqual(*command.Payload, want) {
 		t.Fatalf("unexpected outbound payload or create count %d: %+v", creates, command.Payload)
 	}
+	var dutyDraft store.Handover
+	if os.Getenv("MESSAGING_DUTY_TEST") == "1" {
+		for _, pair := range []struct {
+			user  sessionResponse
+			token string
+		}{{owner, adminA}, {assignee, adminB}} {
+			host.check(t, "POST", fmt.Sprintf("/v1/admin/shared-channels/%d/duty", shared.ID), pair.token,
+				store.DutyShiftInput{Desk: "primary", UserID: pair.user.Session.UserID, Zone: "UTC", Starts: now.Add(-time.Hour), Ends: now.Add(time.Hour)}, 201, nil)
+		}
+		host.check(t, "POST", root+"/handovers", owner.Token, store.HandoverInput{RequestKey: "before-close", Next: assignee.Session.UserID,
+			HandoverSelection: store.HandoverSelection{Tasks: []uint64{created.ID}}}, 201, &dutyDraft)
+		hostHTTP := httptest.NewServer(demoui.Attach(handler))
+		defer hostHTTP.Close()
+		payload, _ := json.Marshal(map[string]any{"origin": hostHTTP.URL, "host_tenant": tenantA, "peer_tenant": tenantB, "password": messageTestPassword,
+			"title": space.Title, "channel": shared.Title, "task": created.ID, "next": assignee.Session.UserID, "host_admin": adminA})
+		browser := exec.CommandContext(ctx, "node", "../../scripts/test-duty-workbench.mjs")
+		browser.Stdin = bytes.NewReader(payload)
+		if result, err := browser.CombinedOutput(); err != nil {
+			t.Fatalf("duty browser: %v\n%s", err, result)
+		}
+	}
 	statusPath := fmt.Sprintf("%s/tasks/%d/status", root, created.ID)
 	host.check(t, "PUT", statusPath, owner.Token, map[string]string{"status": "in_progress"}, 403, nil)
 	peer.check(t, "PUT", statusPath, assignee.Token, map[string]string{"status": "in_progress"}, 200, nil)
@@ -198,6 +219,16 @@ func TestSharedTasksOnMySQL(t *testing.T) {
 		}
 	}
 	peer.check(t, "PUT", statusPath, assignee.Token, map[string]string{"status": "closed"}, 200, nil)
+	if dutyDraft.ID != 0 {
+		draftPath := fmt.Sprintf("%s/handovers/%d", root, dutyDraft.ID)
+		host.check(t, "POST", draftPath+"/send", owner.Token, map[string]int{"revision": 1}, 409, nil)
+		host.check(t, "POST", draftPath+"/refresh", owner.Token, map[string]int{"revision": 1}, 200, &dutyDraft)
+		if dutyDraft.Revision != 2 || dutyDraft.Items[0].Status != "closed" || dutyDraft.Items[0].ChangedAt.IsZero() {
+			t.Fatalf("refresh lost closure: %+v", dutyDraft)
+		}
+		host.check(t, "POST", draftPath+"/send", owner.Token, map[string]int{"revision": 2}, 200, nil)
+		peer.check(t, "POST", draftPath+"/accept", assignee.Token, map[string]int{"revision": 2}, 200, nil)
+	}
 	input.RequestKey = "explicit-second"
 	input.Excerpt = true
 	input.Attachments = []uint64{file.ID}
@@ -221,6 +252,38 @@ func TestSharedTasksOnMySQL(t *testing.T) {
 	_, creates = queueServer.snapshot()
 	if creates != 1 {
 		t.Fatalf("got %d external creates", creates)
+	}
+	if dutyDraft.ID != 0 {
+		grantPath := fmt.Sprintf("%s/messages/1/attachments/%d/grant", root, file.ID)
+		grant := func() string {
+			var pass struct{ Token string }
+			peer.check(t, "POST", grantPath, assignee.Token, nil, 201, &pass)
+			if pass.Token == "" {
+				t.Fatal("empty download grant")
+			}
+			return pass.Token
+		}
+		download := func(pass string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest("GET", "/v1/shared-attachment-content", nil)
+			req.Header.Set("Authorization", "Bearer "+assignee.Token)
+			req.Header.Set("X-Attachment-Token", pass)
+			res := httptest.NewRecorder()
+			peerHandler.ServeHTTP(res, req)
+			return res
+		}
+		if file := download(grant()); file.Code != 200 || file.Body.String() != attachmentBody {
+			t.Fatal("valid download changed original bytes")
+		}
+		unused := grant()
+		_, err := storage.ChangeSharedGrant(ctx, assignee.Session.Scope, link.ID, "ended-shift", store.GrantChange{UserID: assignee.Session.UserID, ExpectedVersion: 1, Revoke: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked := download(unused); blocked.Code != 404 || strings.Contains(blocked.Body.String(), attachmentBody) {
+			t.Fatal("old attachment grant survived revocation")
+		}
+		peer.check(t, "POST", grantPath, assignee.Token, nil, 404, nil)
+		host.check(t, "POST", grantPath, owner.Token, nil, 201, nil)
 	}
 	t.Logf("MSG-01–06: bilateral connection, task PO-1, one committed create after response loss, signed reorder/dedup, private access denied, old connection revoked with no writes.")
 }

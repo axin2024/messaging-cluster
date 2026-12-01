@@ -214,6 +214,23 @@ func serve(dsn string, logger *slog.Logger) error {
 			}
 		}()
 	}
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				step, cancel := context.WithTimeout(ctx, 8*time.Second)
+				_, err := storage.RemindOverdueDuty(step)
+				cancel()
+				if err != nil && ctx.Err() == nil {
+					logger.Warn("duty reminder scan", "error", err)
+				}
+			}
+		}
+	}()
 	if os.Getenv("MESSAGING_DEMO_UI") == "1" {
 		handler = demoui.Attach(handler)
 	}

@@ -1,4 +1,5 @@
 import { $, action, displayDate, element, feedback, form, identifier, json, key, list, request, rowButton, saveResponse } from "./project-common.js";
+import {showDuty} from "./project-duty.js";
 
 const member = { token: "", session: null, links: [], project: null, channels: [], channel: null, thread: null, quote: null };
 const drafts = new Map();
@@ -80,6 +81,7 @@ function clearMentionPreview() {
 }
 
 function resetChannel() {
+  $("duty-entry").replaceChildren();
   member.channel = null;
   timeline = newTimeline();
   showPane("list");
@@ -233,6 +235,10 @@ function channelEndpoint(channel = member.channel) {
 async function chooseChannel(channel, through = 0) {
   resetChannel();
   member.channel = channel;
+  if (channel.audience==="shared") {
+    const panel=element("div","");
+    $("duty-entry").append(rowButton("打开值守台",undefined,()=>showDuty(panel,member.token,member.session,channel,openThread)),panel);
+  }
   renderChannels();
   $("member-channel").hidden = false;
   $("channel-details-open").hidden = false;

@@ -53,6 +53,7 @@
             <p id="channel-scope" class="channel-scope"></p>
             <p id="channel-connection" class="muted" role="status"></p>
             <section id="task-draft" class="proof" aria-label="创建待办" hidden></section>
+            <section id="duty-entry" aria-label="频道值守"></section>
             <section id="mentions" class="list" aria-label="提醒" hidden></section>
             <ol id="timeline" class="timeline" aria-label="频道消息" tabindex="0"></ol>
             <button type="button" id="timeline-latest" hidden></button>
@@ -166,6 +167,7 @@
               </form>
             </details>
             <details><summary>频道待办连接</summary><div id="task-connections" class="list"></div></details>
+            <details><summary>本组织值班表</summary><div id="channel-rosters" class="list"></div></details>
             <details open><summary>成员席位</summary>
               <form id="change-grant" class="fields">
                 <label>用户 ID<input name="user" type="number" min="1" required></label>
